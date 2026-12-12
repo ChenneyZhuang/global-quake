@@ -19,8 +19,8 @@
         <span class="stat-badge stat-count"><span class="stat-label">Events</span>{{ events.length }}</span>
         <span v-if="countM5 > 0" class="stat-badge stat-m5"><span class="stat-label">M5+</span>{{ countM5 }}</span>
         <span v-if="countM7 > 0" class="stat-badge stat-m7"><span class="stat-label">M7+</span>{{ countM7 }}</span>
-        <span class="stat-badge stat-live" :class="{ live: connected }">
-          <span class="live-dot" aria-hidden="true"></span>{{ loadingData ? 'Loading' : (connected ? 'Live' : 'Paused') }}
+        <span class="stat-badge stat-live" role="status" :class="{ live: feedStatus === 'Live', partial: feedStatus === 'Partial' }">
+          <span class="live-dot" aria-hidden="true"></span>{{ feedStatus }}
         </span>
         <span class="stat-badge stat-window"><span class="stat-label">Window</span>{{ selectedFeedLabel }}</span>
         <span v-if="selectedSources.includes('jma')" class="stat-badge stat-jma" :class="{ live: p2pConnected }">
@@ -29,13 +29,14 @@
         <span class="stat-badge stat-source"><span class="stat-label">Sources</span>{{ activeSourceText }}</span>
         <span class="stat-badge stat-time"><span class="stat-label">Updated</span>{{ lastUpdate }}</span>
       </div>
+      <a class="back-link" href="https://ichenney.com/projects/global-quake/" aria-label="Back to Chenney’s project page">← Chenney</a>
     </header>
 
     <button class="reset-btn icon-btn" type="button" @click="resetView" title="Reset view" aria-label="Reset map view">
       <span aria-hidden="true">⌂</span>
     </button>
 
-    <div v-if="!connected && !loadingData" class="offline-bar" role="status">
+    <div v-if="feedStatus === 'Offline'" class="offline-bar" role="status">
       <span class="offline-dot" aria-hidden="true"></span>
       Can't reach the data feeds — retrying automatically. Check your connection.
     </div>
@@ -64,6 +65,7 @@
 
     <aside
       class="sidebar"
+      @keydown.esc="mobileSidebarOpen = false"
       :aria-hidden="isMobile && !mobileSidebarOpen"
       :class="{
         collapsed: sidebarCollapsed && !isMobile,
@@ -98,7 +100,7 @@
           <span class="filters-toggle-hint">{{ filtersOpen ? 'hide' : 'show' }}</span>
         </button>
       </div>
-      <div v-show="filtersOpen" class="sidebar-filters">
+      <div v-show="filtersOpen && (!sidebarCollapsed || isMobile)" class="sidebar-filters">
         <div class="filter-field">
           <label class="select-label" for="feed-filter">Catalog window</label>
           <select id="feed-filter" v-model="currentFeed" class="filter-select" @change="switchFeed(currentFeed)">
@@ -133,6 +135,7 @@
               @click="toggleSource(source.key)"
             >
               {{ source.label }}
+              <small v-if="selectedSources.includes(source.key)">{{ sourceState(source.key) }}</small>
             </button>
           </div>
         </div>
@@ -336,7 +339,7 @@
           Collapse list
         </button>
         <div v-if="filteredEvents.length === 0" class="empty-state">
-          {{ events.length ? 'No events match filter' : 'Loading earthquake data...' }}
+          {{ emptyMessage }}
         </div>
       </div>
     </aside>
@@ -589,6 +592,7 @@ import {
 // tested without mounting the component (see tests/geo.test.mjs).
 import {
   computeWaveStatus,
+  inCatalogWindow,
   dedupeEvents,
   estimatedIntensity,
   intensityColor,
@@ -612,7 +616,7 @@ const sourceOptions = [
   { key: 'emsc', label: 'EMSC Europe' },
   { key: 'gfz', label: 'GFZ/GEOFON' },
   { key: 'geonet', label: 'GeoNet NZ' },
-  { key: 'jma', label: 'JMA live' },
+  { key: 'jma', label: 'JMA' },
 ]
 
 const magLegend = [
@@ -640,7 +644,7 @@ const selectedSources = ref(['usgs', 'emsc', 'gfz', 'geonet', 'jma'])
 const magFilter = ref(0)
 const selectedEvent = ref(null)
 const lastUpdate = ref('-')
-const connected = ref(false)
+const requestFailed = ref(false)
 const loadingData = ref(false)
 const showDepthRings = ref(false)
 const showTectonicPlates = ref(true)
@@ -859,16 +863,32 @@ const strongestEvent = computed(() => sortedEvents.value.reduce((best, event) =>
   if (!best) return event
   return (event.mag ?? -1) > (best.mag ?? -1) ? event : best
 }, null))
-const activeSourceText = computed(() => {
-  const labels = []
-  if (selectedSources.value.includes('usgs')) labels.push('USGS')
-  if (selectedSources.value.includes('emsc')) labels.push('EMSC')
-  if (selectedSources.value.includes('gfz')) labels.push('GFZ')
-  if (selectedSources.value.includes('geonet')) labels.push('GeoNet')
-  if (selectedSources.value.includes('jma') && p2pConnected.value) labels.push('JMA')
-  return labels.length ? labels.join(' + ') : 'No sources'
+function sourceState(key) {
+  if (key === 'jma') return p2pConnected.value ? 'Live' : 'Connecting'
+  if (requestFailed.value) return 'Failed'
+  return { ok: 'Live', empty: 'Empty', error: 'Failed', stale: 'Stale' }[sourceHealth.value[key]] || 'Checking'
+}
+const activeSources = computed(() => selectedSources.value.filter(key => ['Live', 'Empty'].includes(sourceState(key))))
+const activeSourceText = computed(() => activeSources.value.map(key => key === 'geonet' ? 'GeoNet' : key.toUpperCase()).join(' + ') || '—')
+const feedStatus = computed(() => {
+  if (!selectedSources.value.length) return 'Paused'
+  if (loadingData.value) return 'Loading'
+  if (!activeSources.value.length) return selectedSources.value.every(key => key === 'jma') ? 'Waiting' : 'Offline'
+  return activeSources.value.length < selectedSources.value.length ? 'Partial' : 'Live'
 })
-const sourceStatusLabel = computed(() => activeSourceText.value)
+const sourceStatusLabel = computed(() => {
+  const unavailable = selectedSources.value.filter(key => !activeSources.value.includes(key))
+  if (unavailable.length) return unavailable.map(key => key.toUpperCase() + ': ' + sourceState(key)).join(' · ')
+  return activeSourceText.value
+})
+const emptyMessage = computed(() => {
+  if (!selectedSources.value.length) return 'Choose a source in Filters to resume.'
+  if (loadingData.value) return 'Loading earthquake data…'
+  if (feedStatus.value === 'Offline') return 'Data unavailable. Retrying automatically.'
+  if (events.value.length) return 'No events match the magnitude filter.'
+  if (selectedSources.value.every(key => key === 'jma')) return 'Waiting for the next JMA event.'
+  return 'No matching events reported by available sources.'
+})
 const strongMotionStatusLabel = computed(() => {
   if (!showStrongMotionLayer.value) return 'off'
   if (strongMotionStatus.value === 'live') return strongMotionTimestamp.value || 'live'
@@ -1696,7 +1716,7 @@ function sourceHealthText(key) {
   if (state === 'stale') return `${label}: no data for over 3 minutes`
   if (state === 'empty') return `${label}: no events in this window`
   if (state === 'ok') return `${label}: delivering events`
-  if (key === 'jma') return 'JMA live: waiting for WebSocket events'
+  if (key === 'jma') return p2pConnected.value ? 'JMA: connected' : 'JMA: connecting'
   return `${label}: not checked yet`
 }
 
@@ -1805,12 +1825,23 @@ async function loadData() {
   const sourceKeys = [...selectedSources.value]
 
   try {
-    connected.value = true
+    requestFailed.value = false
     loadingData.value = true
     lastFetchTime = now
 
-    const catalogEvents = await fetchCatalogEvents(feed, sourceKeys)
+    const snapshot = await fetchCatalogEvents(feed, sourceKeys)
     if (requestId !== loadRequestId) return
+
+    // Commit health and data together, only for the most recent selection.
+    const { events: catalogEvents, health, time } = snapshot
+    sourceHealth.value = { ...sourceHealth.value, ...health }
+    for (const key of Object.keys(health)) {
+      if (health[key] === 'ok') sourceLastOk.value[key] = time
+    }
+    markStaleSources()
+    const catalogs = sourceKeys.filter(key => key !== 'jma')
+    const allFailed = catalogs.length && catalogs.every(key => health[key] === 'error')
+    if (allFailed && !suppressNextFreshAlerts) return
 
     const seen = new Set()
     const merged = []
@@ -1830,12 +1861,13 @@ async function loadData() {
     // catalog), but they must still respect the window's magnitude floor or a
     // small JMA quake lingers in the M4.5+ window.
     for (const eq of events.value) {
-      if (eq.source === 'JMA' && sourceKeys.includes('jma') && !seen.has(eq.id)
-        && (eq.mag == null || eq.mag >= fdsnMinMag(feed))) merged.push(eq)
+      if (eq.source === 'JMA' && selectedSources.value.includes('jma') && !seen.has(eq.id)
+        && matchesWindow(eq, feed)) merged.push(eq)
     }
 
     events.value = merged
-    lastUpdate.value = new Date().toLocaleTimeString()
+    if (catalogs.length) lastUpdate.value = allFailed ? '—' : new Date(time).toLocaleTimeString()
+    else if (!merged.length) lastUpdate.value = '—'
 
     if (fresh.length > 0 && initialLoadDone && !suppressNextFreshAlerts) pushNewAlerts(fresh)
     suppressNextFreshAlerts = false
@@ -1846,7 +1878,7 @@ async function loadData() {
   } catch (err) {
     if (requestId !== loadRequestId) return
     console.error('Failed to fetch earthquake data:', err)
-    connected.value = false
+    requestFailed.value = true
   } finally {
     if (requestId === loadRequestId) loadingData.value = false
   }
@@ -1857,7 +1889,9 @@ async function fetchCatalogEvents(feed, sourceKeys = selectedSources.value) {
   const windowHours = hoursForFeed(feed)
   const cacheKey = `${feed}|${sourceKeys.filter(source => source !== 'jma').sort().join(',')}`
   const cached = feedCache.get(cacheKey)
-  if (cached && Date.now() - cached.time < FEED_CACHE_MS) return cached.events
+  if (cached && Date.now() - cached.time < FEED_CACHE_MS) {
+    return { ...cached, events: cached.events.filter(eq => matchesWindow(eq, feed)) }
+  }
 
   // Track each source individually so a source that fails (or returns an
   // empty table) is visible in the UI instead of silently reporting zero
@@ -1907,21 +1941,16 @@ async function fetchCatalogEvents(feed, sourceKeys = selectedSources.value) {
   }
 
   const merged = dedupeEvents((await Promise.all(tasks)).flat())
-  // Client-side magnitude floor: GeoNet's API has no minmagnitude parameter, so
-  // its feed carries every NZ quake (down to ~M0.7) even in the M4.5+ window.
-  // Filter here so every window's label matches its actual contents.
-  const magFloor = fdsnMinMag(feed)
-  const floored = merged.filter(eq => eq.mag == null || eq.mag >= magFloor)
-  feedCache.set(cacheKey, { time: Date.now(), events: floored })
-  sourceHealth.value = { ...sourceHealth.value, ...health }
-  const okNow = Date.now()
-  const lastOk = { ...sourceLastOk.value }
-  for (const key of Object.keys(health)) {
-    if (health[key] === 'ok') lastOk[key] = okNow
-  }
-  sourceLastOk.value = lastOk
-  markStaleSources()
-  return merged
+  const snapshot = { time: Date.now(), events: merged.filter(eq => matchesWindow(eq, feed)), health }
+  // Retry failed feeds next poll. Cache hits retain the original timestamp.
+  if (!Object.values(health).includes('error')) feedCache.set(cacheKey, snapshot)
+  return snapshot
+}
+
+// FDSN query limits are provider-specific. Only the named M4.5+ window
+// imposes a magnitude floor on every provider, including live JMA reports.
+function matchesWindow(eq, feed) {
+  return inCatalogWindow(eq, Date.now() - hoursForFeed(feed) * 3600000, feed === '4.5_week' ? 4.5 : null)
 }
 
 /**
@@ -2008,7 +2037,7 @@ function connectP2PQuake() {
             ? eq.domesticTsunami : 0,
           foreignTsunami: eq.foreignTsunami || null,
         }
-        if (event.lat == null || event.lng == null) return
+        if (event.lat == null || event.lng == null || !matchesWindow(event, currentFeed.value)) return
         events.value.unshift(event)
         pushNewAlerts([event])
         lastUpdate.value = new Date().toLocaleTimeString()
@@ -2548,8 +2577,7 @@ onBeforeUnmount(() => {
   color: #ff9d9d;
   border-color: rgba(255,90,90,0.45);
   background: rgba(255,60,60,0.12);
-  text-decoration: line-through;
-  text-decoration-color: rgba(255,120,120,0.7);
+
 }
 .source-toggle.source-empty {
   color: #ffcf87;
@@ -3588,12 +3616,9 @@ onBeforeUnmount(() => {
     font-size: 13px;
   }
   .source-toggles {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding-bottom: 2px;
-    scrollbar-width: none;
+    flex-wrap: wrap;
   }
-  .source-toggles::-webkit-scrollbar { display: none; }
+
   .source-toggle {
     flex: 0 0 auto;
     min-height: 34px;
@@ -3823,5 +3848,44 @@ onBeforeUnmount(() => {
     overflow: hidden;
     text-overflow: ellipsis;
   }
+}
+.source-toggle small { display: block; margin-top: 2px; font-size: 11px; }
+
+.stat-live.partial { color: #ffd28e; }
+.stat-live.partial .live-dot { background: #ffb54e; }
+.stat-label, .sidebar-header p, .stat-badge.stat-time { color: #acb9d1; }
+.stats-info { flex-wrap: nowrap; }
+.back-link {
+  margin-left: auto;
+  color: #aad5ff;
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+  padding: 8px 0;
+}
+.back-link:hover { text-decoration: underline; }
+@media (max-width: 1320px) {
+  .stat-badge.stat-source { display: none; }
+}
+@media (max-width: 1080px) {
+  .stat-badge.stat-time, .stat-badge.stat-jma { display: none; }
+}
+@media (max-width: 840px) {
+  .stat-badge.stat-window { display: none; }
+}
+@media (max-width: 767px) {
+  .stat-badge.stat-m5, .stat-badge.stat-m7 { display: none; }
+  .stats-info { flex: 1; }
+  .source-toggles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .source-toggle { min-height: 44px; padding: 4px 2px; font-size: 11px; }
+  .back-link { font-size: 12px; padding: 12px 0; }
+}
+@media (max-width: 420px) {
+  .brand-mark { display: none; }
+  .stat-badge { padding-inline: 4px; }
+  .stats-title { font-size: 13px; }
+}
+@media (max-width: 359px) {
+  .stat-badge.stat-count { display: none; }
 }
 </style>

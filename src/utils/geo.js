@@ -291,3 +291,9 @@ export function computeWaveStatus(eq, userLocation, now = Date.now(), pSpeed = 6
     elapsedSec,
   }
 }
+
+// Apply the same time and magnitude cutoffs to fresh, cached and live events.
+export function inCatalogWindow(event, since, minimumMagnitude) {
+  return Number.isFinite(event.time) && event.time >= since &&
+    (minimumMagnitude == null || (Number.isFinite(event.mag) && event.mag >= minimumMagnitude))
+}

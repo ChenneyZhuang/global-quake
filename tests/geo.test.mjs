@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict'
 import {
   computeWaveStatus,
+  inCatalogWindow,
   dedupeEvents,
   dedupeEventsNaive,
   estimatedIntensity,
@@ -244,6 +245,17 @@ test('distant quake is still waiting on the P wave', () => {
   assert.equal(s.pReached, false)
   assert.ok(/arriving in/.test(s.note), s.note)
   assert.ok(s.pSec < s.sSec, 'P must arrive before S')
+})
+
+group('Catalog windows')
+test('M4.5+ includes the threshold and excludes unknown magnitudes', () => {
+  assert.ok(inCatalogWindow({ time: 10, mag: 4.5 }, 10, 4.5))
+  assert.ok(!inCatalogWindow({ time: 10, mag: 4.4 }, 10, 4.5))
+  assert.ok(!inCatalogWindow({ time: 10, mag: null }, 10, 4.5))
+})
+test('Unrestricted windows keep small reports but age out stale ones', () => {
+  assert.ok(inCatalogWindow({ time: 10, mag: 0.7 }, 10, null))
+  assert.ok(!inCatalogWindow({ time: 9, mag: 5 }, 10, null))
 })
 
 // --- summary ---
