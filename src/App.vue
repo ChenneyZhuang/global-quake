@@ -5,7 +5,7 @@
         ref="mobileMenuBtn"
         class="hamburger icon-btn"
         type="button"
-        aria-label="Open earthquake list"
+        :aria-label="countM5 > 0 ? `Open earthquake list, ${countM5} M5+` : 'Open earthquake list'"
         :aria-expanded="mobileSidebarOpen"
         aria-controls="sidebar-drawer"
         @click="openMobileDrawer"
@@ -100,10 +100,10 @@
       </div>
     </section>
 
-    <aside
+    <div
       id="sidebar-drawer"
       class="sidebar"
-      :role="isMobile ? 'dialog' : undefined"
+      :role="isMobile ? 'dialog' : 'complementary'"
       :aria-modal="isMobile && mobileSidebarOpen ? 'true' : undefined"
       aria-label="Earthquake list and filters"
       :aria-hidden="isMobile && !mobileSidebarOpen ? 'true' : undefined"
@@ -461,7 +461,7 @@
           </button>
         </div>
       </div>
-    </aside>
+    </div>
 
     <div
       v-if="isMobile && mobileSidebarOpen"
@@ -524,7 +524,7 @@
           <button
             type="button"
             class="replay-ctrl-btn speed"
-            :aria-label="`Replay speed ${replaySpeed}x. Click to change`"
+            :aria-label="`Replay speed ${replaySpeed}×. Click to change`"
             @click="cycleReplaySpeed"
           >
             {{ replaySpeed }}×
@@ -837,7 +837,7 @@
         v-if="isMobile"
         class="legend-toggle icon-btn"
         type="button"
-        :aria-label="legendOpen ? 'Close map legend' : 'Open map legend'"
+        :aria-label="legendOpen ? 'Close map legend' : 'Key: open map legend'"
         :aria-expanded="legendOpen"
         @click="legendOpen = !legendOpen"
       >
