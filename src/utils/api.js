@@ -90,6 +90,12 @@ export function gfzTextUrl(opts = {}) {
   return `${GFZ_BASE}?${params}`
 }
 
+function finiteNumberOrNull(value) {
+  if (value === null || value === undefined || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
+
 /**
  * Parse the GFZ FDSN text table (pipe-delimited, header row prefixed with #)
  * into GeoJSON-like features so normalizeEvent() can treat them like any other
@@ -105,18 +111,20 @@ export function parseGfzText(text) {
   for (const line of lines) {
     const cols = line.split('|')
     if (cols.length < 14) continue
-    const lat = Number(cols[2])
-    const lng = Number(cols[3])
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue
+    const lat = finiteNumberOrNull(cols[2])
+    const lng = finiteNumberOrNull(cols[3])
+    if (lat == null || lng == null) continue
+    const depth = finiteNumberOrNull(cols[4])
+    const mag = finiteNumberOrNull(cols[10])
     features.push({
       type: 'feature',
       id: cols[0] || null,
       geometry: {
         type: 'Point',
-        coordinates: [lng, lat, Number(cols[4]) || 0],
+        coordinates: [lng, lat, depth],
       },
       properties: {
-        mag: Number(cols[10]) || null,
+        mag,
         magtype: cols[9] || null,
         place: cols[12] || 'GFZ event',
         time: cols[1] || null,
@@ -182,7 +190,15 @@ export function jmaScaleToIntensity(scale) {
 // Without a timeout the request never settles, `loadingData` stays true and the
 // status bar is stuck on "Loading" indefinitely (verified: a black-hole server
 // kept a bare fetch pending past 40 s). Every request gets a hard deadline.
-const REQUEST_TIMEOUT_MS = 20_000
+const REQUEST_TIMEOUT_MS = 12_000
+
+function httpError(label, status) {
+  const err = new Error(`${label} ${status}`)
+  err.status = status
+  // Client errors other than 408/429 will not succeed on immediate retry.
+  err.retryable = status === 408 || status === 429 || status >= 500
+  return err
+}
 
 /**
  * fetch() with a hard timeout.
@@ -227,7 +243,7 @@ export async function fetchJsonConditional(url, options = {}) {
 
   const res = await fetchWithTimeout(url, { ...options, headers })
   if (res.status === 304) return { data: null, notModified: true }
-  if (!res.ok) throw new Error(`${res.status}`)
+  if (!res.ok) throw httpError('HTTP', res.status)
 
   const stamp = res.headers.get('Last-Modified')
   if (stamp) lastModifiedByUrl.set(url, stamp)
@@ -249,15 +265,15 @@ export async function fetchJsonConditional(url, options = {}) {
  * @returns {Promise<any>}
  */
 export async function withRetry(fn, opts = {}) {
-  const attempts = opts.attempts ?? 3
-  const baseDelayMs = opts.baseDelayMs ?? 800
+  const attempts = opts.attempts ?? 2
+  const baseDelayMs = opts.baseDelayMs ?? 600
   let lastError
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       return await fn()
     } catch (err) {
       lastError = err
-      if (attempt === attempts - 1) break
+      if (err?.retryable === false || attempt === attempts - 1) break
       // Backoff, plus up to 40% jitter so several failing sources don't
       // retry in lockstep.
       const delay = baseDelayMs * 2 ** attempt * (1 + Math.random() * 0.4)
@@ -282,7 +298,7 @@ export async function fetchUSGS(feed = 'all_day', opts = {}) {
     if (opts.cached) return opts.cached
     // No cached copy to fall back on: force a full fetch.
     const res = await fetchWithTimeout(url)
-    if (!res.ok) throw new Error(`USGS ${res.status}`)
+    if (!res.ok) throw httpError('USGS', res.status)
     return res.json()
   }
   return data
@@ -296,7 +312,7 @@ export async function fetchUSGS(feed = 'all_day', opts = {}) {
 export async function fetchEMSC(opts = {}) {
   const url = emscUrl(opts)
   const res = await fetchWithTimeout(url)
-  if (!res.ok) throw new Error(`EMSC ${res.status}`)
+  if (!res.ok) throw httpError('EMSC', res.status)
   const data = await res.json()
   const features = data.features || []
   // EMSC does not return a public detail page per event (both
@@ -321,11 +337,13 @@ export async function fetchEMSC(opts = {}) {
 export async function fetchGFZ(opts = {}) {
   const url = gfzTextUrl(opts)
   const res = await fetchWithTimeout(url)
-  if (!res.ok) throw new Error(`GFZ ${res.status}`)
+  if (!res.ok) throw httpError('GFZ', res.status)
   const text = await res.text()
   if (/^Error\b/.test(text.trim())) {
     // FDSNWS answers "Error 400: ..." as plain text, not JSON.
-    throw new Error(`GFZ ${text.trim().split('\n')[0].slice(0, 90)}`)
+    const err = new Error(`GFZ ${text.trim().split('\n')[0].slice(0, 90)}`)
+    err.retryable = false
+    throw err
   }
   return parseGfzText(text)
 }
@@ -333,7 +351,7 @@ export async function fetchGFZ(opts = {}) {
 export async function fetchGeoNet(opts = {}) {
   const params = new URLSearchParams({ MMI: '0' })
   const res = await fetchWithTimeout(`${GEONET_QUAKE}?${params}`)
-  if (!res.ok) throw new Error(`GeoNet ${res.status}`)
+  if (!res.ok) throw httpError('GeoNet', res.status)
   const data = await res.json()
   let features = data.features || []
   if (opts.start) {
@@ -366,22 +384,25 @@ export async function fetchP2PQuakeHistory(limit = 10) {
  */
 export function normalizeEvent(feature, source = 'usgs') {
   if (source === 'usgs') {
-    const p = feature.properties
-    const c = feature.geometry.coordinates
+    const p = feature.properties || {}
+    const c = feature.geometry?.coordinates || []
+    const depth = finiteNumberOrNull(c[2])
+    const mmi = finiteNumberOrNull(p.mmi)
     return {
       id: feature.id || p.ids,
-      lat: c[1],
-      lng: c[0],
-      depth: c[2],
-      mag: p.mag,
+      lat: finiteNumberOrNull(c[1]),
+      lng: finiteNumberOrNull(c[0]),
+      depth: depth != null ? Math.abs(depth) : null,
+      mag: finiteNumberOrNull(p.mag),
       place: p.place,
-      time: p.time,
-      updated: p.updated,
-      url: p.url,
-      detail: p.detail,
-      felt: p.felt || null,
-      cdi: p.cdi || null,
-      mmi: p.mmi || null,
+      time: finiteNumberOrNull(p.time),
+      updated: finiteNumberOrNull(p.updated),
+      url: p.url || null,
+      sourceLinks: p.url ? [{ source: 'USGS', url: p.url }] : [],
+      detail: p.detail || null,
+      felt: finiteNumberOrNull(p.felt),
+      cdi: finiteNumberOrNull(p.cdi),
+      mmi: mmi != null && mmi >= 1 ? mmi : null,
       alert: p.alert || null,
       tsunami: p.tsunami || 0,
       type: p.type,
@@ -389,20 +410,22 @@ export function normalizeEvent(feature, source = 'usgs') {
     }
   }
   if (source === 'emsc') {
-    const p = feature.properties
-    const c = feature.geometry.coordinates
+    const p = feature.properties || {}
+    const c = feature.geometry?.coordinates || []
+    const depth = finiteNumberOrNull(c[2])
     return {
       id: p.event_id || feature.id,
-      lat: c[1],
-      lng: c[0],
-      depth: Math.abs(c[2]),
-      mag: p.mag,
+      lat: finiteNumberOrNull(c[1]),
+      lng: finiteNumberOrNull(c[0]),
+      depth: depth != null ? Math.abs(depth) : null,
+      mag: finiteNumberOrNull(p.mag),
       place: p.flynn_region || p.region,
       time: new Date(p.time).getTime(),
-      updated: new Date(p.lastupdate).getTime(),
-      url: p.url,
+      updated: p.lastupdate ? new Date(p.lastupdate).getTime() : null,
+      url: p.url || null,
+      sourceLinks: p.url ? [{ source: 'EMSC', url: p.url }] : [],
       detail: null,
-      felt: p.felt || null,
+      felt: finiteNumberOrNull(p.felt),
       cdi: null,
       mmi: null,
       alert: null,
@@ -414,16 +437,18 @@ export function normalizeEvent(feature, source = 'usgs') {
   if (source === 'gfz') {
     const p = feature.properties || {}
     const c = feature.geometry?.coordinates || []
+    const rawDepth = finiteNumberOrNull(c[2] ?? p.depth)
     return {
       id: feature.id || p.eventid || p.event_id || p.publicid,
-      lat: c[1],
-      lng: c[0],
-      depth: Math.abs(c[2] ?? p.depth),
-      mag: p.mag ?? p.magnitude,
+      lat: finiteNumberOrNull(c[1]),
+      lng: finiteNumberOrNull(c[0]),
+      depth: rawDepth != null ? Math.abs(rawDepth) : null,
+      mag: finiteNumberOrNull(p.mag ?? p.magnitude),
       place: p.place || p.flynn_region || p.region || p.description || 'GFZ event',
       time: new Date(p.time).getTime(),
       updated: p.updated ? new Date(p.updated).getTime() : Date.now(),
       url: p.url || null,
+      sourceLinks: p.url ? [{ source: 'GFZ', url: p.url }] : [],
       detail: null,
       felt: null,
       cdi: null,
@@ -437,20 +462,24 @@ export function normalizeEvent(feature, source = 'usgs') {
   if (source === 'geonet') {
     const p = feature.properties || {}
     const c = feature.geometry?.coordinates || []
+    const rawDepth = finiteNumberOrNull(p.depth ?? c[2])
+    const mmi = finiteNumberOrNull(p.mmi)
+    const url = p.publicID ? `https://www.geonet.org.nz/earthquake/${p.publicID}` : null
     return {
       id: p.publicID || feature.id,
-      lat: c[1],
-      lng: c[0],
-      depth: Math.abs(p.depth ?? c[2]),
-      mag: p.magnitude,
+      lat: finiteNumberOrNull(c[1]),
+      lng: finiteNumberOrNull(c[0]),
+      depth: rawDepth != null ? Math.abs(rawDepth) : null,
+      mag: finiteNumberOrNull(p.magnitude),
       place: p.locality || 'New Zealand region',
       time: new Date(p.time).getTime(),
       updated: Date.now(),
-      url: p.publicID ? `https://www.geonet.org.nz/earthquake/${p.publicID}` : null,
+      url,
+      sourceLinks: url ? [{ source: 'GeoNet', url }] : [],
       detail: null,
       felt: null,
       cdi: null,
-      mmi: p.mmi >= 0 ? p.mmi : null,
+      mmi: mmi != null && mmi >= 1 ? mmi : null,
       alert: null,
       tsunami: 0,
       type: 'earthquake',
@@ -461,16 +490,18 @@ export function normalizeEvent(feature, source = 'usgs') {
   if (source === 'p2pquake') {
     const quake = feature.earthquake || feature
     const hypocenter = quake.hypocenter || feature
+    const rawDepth = finiteNumberOrNull(hypocenter.depth ?? feature.depth)
     return {
       id: feature.id || feature.code,
-      lat: hypocenter.latitude ?? feature.lat,
-      lng: hypocenter.longitude ?? feature.lng,
-      depth: hypocenter.depth ?? feature.depth,
-      mag: hypocenter.magnitude ?? quake.magnitude ?? feature.magnitude,
+      lat: finiteNumberOrNull(hypocenter.latitude ?? feature.lat),
+      lng: finiteNumberOrNull(hypocenter.longitude ?? feature.lng),
+      depth: rawDepth != null && rawDepth >= 0 ? rawDepth : null,
+      mag: finiteNumberOrNull(hypocenter.magnitude ?? quake.magnitude ?? feature.magnitude),
       place: hypocenter.name || feature.region || feature.name,
       time: quake.time ? new Date(quake.time).getTime() : (feature.time ? new Date(feature.time).getTime() : Date.now()),
       updated: Date.now(),
       url: null,
+      sourceLinks: [],
       detail: null,
       felt: null,
       cdi: null,

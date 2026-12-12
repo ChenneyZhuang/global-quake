@@ -19,6 +19,7 @@
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body {
       background: #1a1a2e;
+      color-scheme: dark;
       overflow: hidden;
       /* manipulation = allow pan + pinch zoom, block double-tap zoom */
       touch-action: manipulation;
@@ -27,6 +28,10 @@
       user-select: none;
       /* Safe area for notched phones */
       padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    input, textarea, select, .detail-panel, .broadcast-panel, .eew-panel {
+      -webkit-user-select: text;
+      user-select: text;
     }
     #app { width: 100vw; height: 100vh; height: 100dvh; }
   </style>

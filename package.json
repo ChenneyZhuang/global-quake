@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/geo.test.mjs",
+    "test": "node tests/geo.test.mjs && node tests/api.test.mjs",
     "test:network": "node tests/network.test.mjs",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix"

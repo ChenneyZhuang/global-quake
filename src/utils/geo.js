@@ -27,6 +27,62 @@ export function magColor(mag) {
 }
 
 /**
+ * Accessible foreground text colour paired with magColor(mag) backgrounds.
+ * Keeps badge text >= 4.5:1 across all magnitude tiers.
+ * @param {number|null} mag
+ * @returns {string} CSS colour
+ */
+export function magTextColor(mag) {
+  if (mag == null || mag < 0 || Number.isNaN(Number(mag))) return '#ffffff'
+  if (mag >= 8) return '#ffffff'
+  return '#0b1220'
+}
+
+/**
+ * Classify focal depth (km) into seismological depth bands.
+ * @param {number|null} depth
+ * @returns {'shallow'|'intermediate'|'deep'|'unknown'}
+ */
+export function depthBand(depth) {
+  if (depth == null || depth === '' || Number.isNaN(Number(depth))) return 'unknown'
+  const d = Number(depth)
+  if (!Number.isFinite(d) || d < 0) return 'unknown'
+  if (d <= 70) return 'shallow'
+  if (d <= 300) return 'intermediate'
+  return 'deep'
+}
+
+/**
+ * Human-readable depth band label.
+ * @param {number|null} depth
+ * @returns {string}
+ */
+export function depthLabel(depth) {
+  return {
+    shallow: 'Shallow',
+    intermediate: 'Intermediate',
+    deep: 'Deep',
+    unknown: 'Unknown',
+  }[depthBand(depth)]
+}
+
+/**
+ * Format decimal coordinates cleanly as N/S, E/W string.
+ * @param {number|null} lat
+ * @param {number|null} lng
+ * @returns {string}
+ */
+export function formatCoords(lat, lng) {
+  if (lat == null || lng == null || lat === '' || lng === '') return '—'
+  const la = Number(lat)
+  const ln = Number(lng)
+  if (!Number.isFinite(la) || !Number.isFinite(ln)) return '—'
+  const ns = la >= 0 ? 'N' : 'S'
+  const ew = ln >= 0 ? 'E' : 'W'
+  return `${Math.abs(la).toFixed(2)}°${ns}, ${Math.abs(ln).toFixed(2)}°${ew}`
+}
+
+/**
  * Colour by Modified Mercalli Intensity.
  * @param {number|null} mmi
  * @returns {string} CSS colour
@@ -164,6 +220,76 @@ export function mergeSourceLabel(a, b) {
   return [...new Set(String(a).split(' + ').concat(String(b).split(' + ')).filter(Boolean))].join(' + ')
 }
 
+const ALERT_RANK = { green: 1, yellow: 2, orange: 3, red: 4 }
+const GENERIC_PLACES = new Set(['', 'unknown location', 'gfz event', 'japan region', 'new zealand region'])
+
+function isGenericPlace(place) {
+  return GENERIC_PLACES.has(String(place || '').trim().toLowerCase())
+}
+
+function isFdsnQueryUrl(url) {
+  return /\/fdsnws\/event\/1\/query\b/i.test(String(url || ''))
+}
+
+function collectSourceLinks(event) {
+  if (Array.isArray(event.sourceLinks) && event.sourceLinks.length) return event.sourceLinks
+  if (event.url) return [{ source: event.source || 'Source', url: event.url }]
+  return []
+}
+
+function mergeEventMetadata(target, incoming) {
+  target.source = mergeSourceLabel(target.source, incoming.source)
+  if ((incoming.updated || 0) > (target.updated || 0)) target.updated = incoming.updated
+  if (!target.detail && incoming.detail) target.detail = incoming.detail
+
+  const links = [...collectSourceLinks(target), ...collectSourceLinks(incoming)]
+  const seenUrls = new Set()
+  const uniqueLinks = []
+  for (const link of links) {
+    if (!link?.url || seenUrls.has(link.url)) continue
+    seenUrls.add(link.url)
+    uniqueLinks.push(link)
+  }
+  if (uniqueLinks.length) target.sourceLinks = uniqueLinks
+
+  if (!target.url && incoming.url) {
+    target.url = incoming.url
+  } else if (target.url && incoming.url && isFdsnQueryUrl(target.url) && !isFdsnQueryUrl(incoming.url)) {
+    target.url = incoming.url
+  }
+
+  const incomingMmi = Number(incoming.mmi)
+  const targetMmi = Number(target.mmi)
+  if (Number.isFinite(incomingMmi) && incomingMmi >= 1) {
+    target.mmi = Number.isFinite(targetMmi) && targetMmi >= 1 ? Math.max(targetMmi, incomingMmi) : incomingMmi
+  }
+
+  for (const field of ['felt', 'cdi']) {
+    const incVal = Number(incoming[field])
+    const tgtVal = Number(target[field])
+    if (Number.isFinite(incVal)) {
+      target[field] = Number.isFinite(tgtVal) ? Math.max(tgtVal, incVal) : incVal
+    }
+  }
+
+  const incRank = ALERT_RANK[String(incoming.alert || '').toLowerCase()] || 0
+  const tgtRank = ALERT_RANK[String(target.alert || '').toLowerCase()] || 0
+  if (incRank > tgtRank) target.alert = incoming.alert
+
+  if (!target.tsunami && incoming.tsunami) {
+    target.tsunami = incoming.tsunami
+  } else if (typeof target.tsunami === 'number' && typeof incoming.tsunami === 'string' && incoming.tsunami) {
+    target.tsunami = incoming.tsunami
+  }
+
+  if (!target.intensityLabel && incoming.intensityLabel) target.intensityLabel = incoming.intensityLabel
+  if (target.depth == null && incoming.depth != null) target.depth = incoming.depth
+  if (target.mag == null && incoming.mag != null) target.mag = incoming.mag
+  if (isGenericPlace(target.place) && incoming.place && !isGenericPlace(incoming.place)) {
+    target.place = incoming.place
+  }
+}
+
 /**
  * Merge the same earthquake reported by several catalogues.
  *
@@ -175,7 +301,7 @@ export function mergeSourceLabel(a, b) {
  * @returns {Array<Object>} de-duplicated, newest-first
  */
 export function dedupeEvents(items) {
-  const sorted = [...items].filter(Boolean).sort((a, b) => b.time - a.time)
+  const sorted = [...items].filter(Boolean).map(item => ({ ...item })).sort((a, b) => b.time - a.time)
   const deduped = []
   const grid = new Map()
   const lngCells = Math.round(360 / DEDUPE_CELL_DEG)
@@ -213,8 +339,7 @@ export function dedupeEvents(items) {
     }
 
     if (match) {
-      match.source = mergeSourceLabel(match.source, event.source)
-      if ((event.updated || 0) > (match.updated || 0)) match.updated = event.updated
+      mergeEventMetadata(match, event)
       continue
     }
 
@@ -236,13 +361,12 @@ export function dedupeEvents(items) {
  * @returns {Array<Object>}
  */
 export function dedupeEventsNaive(items) {
-  const sorted = [...items].filter(Boolean).sort((a, b) => b.time - a.time)
+  const sorted = [...items].filter(Boolean).map(item => ({ ...item })).sort((a, b) => b.time - a.time)
   const out = []
   for (const event of sorted) {
     const match = out.find(existing => isSameEarthquake(existing, event))
     if (match) {
-      match.source = mergeSourceLabel(match.source, event.source)
-      if ((event.updated || 0) > (match.updated || 0)) match.updated = event.updated
+      mergeEventMetadata(match, event)
       continue
     }
     out.push(event)
@@ -296,4 +420,109 @@ export function computeWaveStatus(eq, userLocation, now = Date.now(), pSpeed = 6
 export function inCatalogWindow(event, since, minimumMagnitude) {
   return Number.isFinite(event.time) && event.time >= since &&
     (minimumMagnitude == null || (Number.isFinite(event.mag) && event.mag >= minimumMagnitude))
+}
+
+const SOURCE_TOKEN_MAP = {
+  usgs: 'usgs',
+  emsc: 'emsc',
+  gfz: 'gfz',
+  geonet: 'geonet',
+  jma: 'jma',
+}
+
+/**
+ * Filter events by magnitude, depth band, source/multi-catalog flag, and free-text query.
+ * @param {Array<Object>} items
+ * @param {Object} [filters]
+ * @returns {Array<Object>}
+ */
+export function filterEvents(items, filters = {}) {
+  const minMag = Number(filters.minMag) || 0
+  const depthFilter = filters.depthBand || 'all'
+  const sourceFilter = filters.sourceFilter || 'all'
+  const tokens = String(filters.query || '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+
+  return items.filter((eq) => {
+    if (!eq) return false
+    if (minMag > 0 && (!Number.isFinite(Number(eq.mag)) || Number(eq.mag) < minMag)) return false
+    if (depthFilter !== 'all' && depthBand(eq.depth) !== depthFilter) return false
+    if (sourceFilter === 'multi') {
+      const count = String(eq.source || '').split(' + ').filter(Boolean).length
+      if (count < 2) return false
+    } else if (sourceFilter !== 'all' && SOURCE_TOKEN_MAP[sourceFilter]) {
+      const token = SOURCE_TOKEN_MAP[sourceFilter]
+      if (!String(eq.source || '').toLowerCase().includes(token)) return false
+    }
+    if (tokens.length) {
+      const haystack = `${eq.place || ''} ${eq.source || ''} ${eq.id || ''}`.toLowerCase()
+      if (!tokens.every(t => haystack.includes(t))) return false
+    }
+    return true
+  })
+}
+
+/**
+ * Sort events newest-first ('time') or strongest-first ('mag').
+ * @param {Array<Object>} items
+ * @param {'time'|'mag'} [sortBy='time']
+ * @returns {Array<Object>}
+ */
+export function sortEvents(items, sortBy = 'time') {
+  const list = [...items]
+  if (sortBy === 'mag') {
+    return list.sort((a, b) => {
+      const magDiff = (b.mag ?? -Infinity) - (a.mag ?? -Infinity)
+      if (magDiff !== 0) return magDiff
+      return (b.time || 0) - (a.time || 0)
+    })
+  }
+  return list.sort((a, b) => (b.time || 0) - (a.time || 0))
+}
+
+/**
+ * Keep the selected earthquake intact across poll refreshes or cross-source merges.
+ * @param {Object|null} previous
+ * @param {Array<Object>} nextEvents
+ * @param {Object} [opts]
+ * @param {boolean} [opts.preserveMissing=true]
+ * @returns {Object|null}
+ */
+export function reconcileSelectedEvent(previous, nextEvents, opts = {}) {
+  if (!previous) return null
+  const preserveMissing = opts.preserveMissing ?? true
+  const exact = nextEvents.find(eq => eq?.id === previous.id)
+  if (exact) return exact
+  const matched = nextEvents.find(eq => isSameEarthquake(previous, eq))
+  if (matched) return matched
+  return preserveMissing ? previous : null
+}
+
+/**
+ * Find the next/previous replay timeline progress percentage (-1 or +1 event step).
+ * @param {Array<Object>} items
+ * @param {number} currentTime
+ * @param {-1|1} direction
+ * @param {{start:number,end:number,span:number}} bounds
+ * @returns {number} clamped percentage [0, 100]
+ */
+export function stepReplayTargetProgress(items, currentTime, direction, bounds) {
+  if (!items?.length || !bounds || bounds.span <= 0) return direction > 0 ? 100 : 0
+  const times = [...new Set(items.map(e => e.time).filter(Number.isFinite))].sort((a, b) => a - b)
+  if (!times.length) return 0
+  let targetTime = currentTime
+  if (direction > 0) {
+    const next = times.find(t => t > currentTime + 1)
+    targetTime = next !== undefined ? next : bounds.end
+  } else {
+    let prev
+    for (let i = times.length - 1; i >= 0; i--) {
+      if (times[i] < currentTime - 1) {
+        prev = times[i]
+        break
+      }
+    }
+    targetTime = prev !== undefined ? prev : bounds.start
+  }
+  const pct = ((targetTime - bounds.start) / bounds.span) * 100
+  return Math.max(0, Math.min(100, pct))
 }

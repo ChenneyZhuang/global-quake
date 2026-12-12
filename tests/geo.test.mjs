@@ -14,15 +14,23 @@ import {
   inCatalogWindow,
   dedupeEvents,
   dedupeEventsNaive,
+  depthBand,
+  depthLabel,
   estimatedIntensity,
+  filterEvents,
+  formatCoords,
   greatCircleKm,
   isSameEarthquake,
   lngDelta,
   magColor,
+  magTextColor,
   mergeSourceLabel,
   mmiColor,
+  reconcileSelectedEvent,
   romanMmi,
   safeText,
+  sortEvents,
+  stepReplayTargetProgress,
 } from '../src/utils/geo.js'
 
 let passed = 0
@@ -256,6 +264,108 @@ test('M4.5+ includes the threshold and excludes unknown magnitudes', () => {
 test('Unrestricted windows keep small reports but age out stale ones', () => {
   assert.ok(inCatalogWindow({ time: 10, mag: 0.7 }, 10, null))
   assert.ok(!inCatalogWindow({ time: 9, mag: 5 }, 10, null))
+})
+
+group('magTextColor / contrast & depth / coords helpers')
+test('picks high-contrast ink for bright magnitude badges and white for deep purple/grey', () => {
+  assert.equal(magTextColor(1.5), '#0b1220')
+  assert.equal(magTextColor(4.9), '#0b1220')
+  assert.equal(magTextColor(7.2), '#0b1220')
+  assert.equal(magTextColor(8.1), '#ffffff')
+  assert.equal(magTextColor(null), '#ffffff')
+})
+test('depthBand and depthLabel classify shallow/intermediate/deep/unknown accurately', () => {
+  assert.equal(depthBand(0), 'shallow')
+  assert.equal(depthBand(70), 'shallow')
+  assert.equal(depthBand(120), 'intermediate')
+  assert.equal(depthBand(300), 'intermediate')
+  assert.equal(depthBand(510), 'deep')
+  assert.equal(depthBand(null), 'unknown')
+  assert.equal(depthBand(-5), 'unknown')
+  assert.equal(depthLabel(12), 'Shallow')
+  assert.equal(depthLabel(null), 'Unknown')
+})
+test('formatCoords formats N/S and E/W hemispheres', () => {
+  assert.equal(formatCoords(35.68, 139.69), '35.68°N, 139.69°E')
+  assert.equal(formatCoords(-33.87, -77.51), '33.87°S, 77.51°W')
+  assert.equal(formatCoords(null, 10), '—')
+})
+
+group('dedupeEvents metadata enrichment & immutability')
+test('preserves rich USGS detail/tsunami/url when another catalog has newer timestamp', () => {
+  const emsc = {
+    id: 'emsc-1',
+    lat: 35.0,
+    lng: 140.0,
+    mag: 5.8,
+    time: 1e12 + 5000,
+    source: 'EMSC',
+    url: 'https://www.seismicportal.eu/fdsnws/event/1/query?eventid=emsc-1&format=text',
+    place: 'NEAR EAST COAST OF HONSHU',
+  }
+  const usgs = {
+    id: 'usgs-1',
+    lat: 35.01,
+    lng: 140.02,
+    mag: 5.9,
+    time: 1e12,
+    source: 'USGS',
+    url: 'https://earthquake.usgs.gov/earthquakes/eventpage/usgs-1/executive',
+    detail: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/detail/usgs-1.geojson',
+    mmi: 6,
+    felt: 42,
+    tsunami: 1,
+    alert: 'yellow',
+  }
+  const out = dedupeEvents([emsc, usgs])
+  assert.equal(out.length, 1)
+  assert.equal(out[0].detail, usgs.detail)
+  assert.equal(out[0].url, usgs.url)
+  assert.equal(out[0].mmi, 6)
+  assert.equal(out[0].felt, 42)
+  assert.equal(out[0].tsunami, 1)
+  assert.equal(out[0].alert, 'yellow')
+  assert.equal(out[0].sourceLinks.length, 2)
+  // Does not mutate caller inputs
+  assert.equal(emsc.source, 'EMSC')
+})
+
+group('filterEvents / sortEvents / reconcileSelectedEvent / stepReplayTargetProgress')
+test('filterEvents combines minMag, depthBand, sourceFilter, and multi-token query', () => {
+  const items = [
+    { id: '1', mag: 5.4, depth: 12, place: '20 km E of Tokyo, Japan', source: 'USGS + JMA' },
+    { id: '2', mag: 4.8, depth: 180, place: '50 km S of Santiago, Chile', source: 'GFZ' },
+    { id: '3', mag: 6.1, depth: 450, place: 'Fiji region', source: 'USGS + EMSC' },
+  ]
+  assert.deepEqual(filterEvents(items, { minMag: 5, query: 'japan tokyo' }).map(e => e.id), ['1'])
+  assert.deepEqual(filterEvents(items, { depthBand: 'deep' }).map(e => e.id), ['3'])
+  assert.deepEqual(filterEvents(items, { sourceFilter: 'multi' }).map(e => e.id), ['1', '3'])
+  assert.deepEqual(filterEvents(items, { sourceFilter: 'gfz' }).map(e => e.id), ['2'])
+})
+test('sortEvents orders by time or magnitude descending', () => {
+  const items = [
+    { id: 'a', time: 100, mag: 3.0 },
+    { id: 'b', time: 50, mag: 6.0 },
+    { id: 'c', time: 200, mag: 4.5 },
+  ]
+  assert.deepEqual(sortEvents(items, 'time').map(e => e.id), ['c', 'a', 'b'])
+  assert.deepEqual(sortEvents(items, 'mag').map(e => e.id), ['b', 'c', 'a'])
+})
+test('reconcileSelectedEvent survives ID changes after cross-source merge and preserves missing on blip', () => {
+  const prev = { id: 'emsc-1', lat: 10.0, lng: 20.0, mag: 5.2, time: 1_000_000, source: 'EMSC' }
+  const merged = [{ id: 'usgs-1', lat: 10.05, lng: 20.04, mag: 5.3, time: 1_010_000, source: 'USGS + EMSC' }]
+  const kept = reconcileSelectedEvent(prev, merged)
+  assert.equal(kept.id, 'usgs-1')
+  assert.equal(kept.source, 'USGS + EMSC')
+  assert.equal(reconcileSelectedEvent(prev, [], { preserveMissing: true }), prev)
+  assert.equal(reconcileSelectedEvent(prev, [], { preserveMissing: false }), null)
+})
+test('stepReplayTargetProgress steps backward and forward event-by-event', () => {
+  const items = [{ time: 1000 }, { time: 2000 }, { time: 5000 }]
+  const bounds = { start: 1000, end: 5000, span: 4000 }
+  assert.equal(stepReplayTargetProgress(items, 1000, 1, bounds), 25)
+  assert.equal(stepReplayTargetProgress(items, 2000, 1, bounds), 100)
+  assert.equal(stepReplayTargetProgress(items, 5000, -1, bounds), 25)
 })
 
 // --- summary ---

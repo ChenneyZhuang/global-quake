@@ -1,25 +1,35 @@
 <template>
-  <div class="app" :class="{ 'eew-visible': !!eew }">
-    <header class="stats-bar">
+  <div class="app" :class="{ 'eew-visible': !!eew, 'detail-open': Boolean(visibleSelectedEvent || liveFocusEvent) }">
+    <header class="stats-bar" :inert="isMobile && mobileSidebarOpen">
       <button
+        ref="mobileMenuBtn"
         class="hamburger icon-btn"
         type="button"
-        :aria-label="mobileSidebarOpen ? 'Close event list' : 'Open event list'"
+        aria-label="Open earthquake list"
         :aria-expanded="mobileSidebarOpen"
-        @click="mobileSidebarOpen = !mobileSidebarOpen"
+        aria-controls="sidebar-drawer"
+        @click="openMobileDrawer"
       >
-        <span aria-hidden="true">{{ mobileSidebarOpen ? 'x' : '☰' }}</span>
-        <span v-if="countM5 > 0" class="hamburger-badge">{{ countM5 }}</span>
+        <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h16" />
+        </svg>
+        <span v-if="countM5 > 0" class="hamburger-badge" aria-hidden="true">{{ countM5 }}</span>
       </button>
-      <div class="stats-title">
+      <h1 class="stats-title">
         <span class="brand-mark" aria-hidden="true"></span>
         <span>Global Quake</span>
-      </div>
+      </h1>
       <div class="stats-info">
-        <span class="stat-badge stat-count"><span class="stat-label">Events</span>{{ events.length }}</span>
+        <span class="stat-badge stat-count">
+          <span class="stat-label">Events</span>{{ hasActiveFilters ? `${filteredEvents.length}/${events.length}` : events.length }}
+        </span>
         <span v-if="countM5 > 0" class="stat-badge stat-m5"><span class="stat-label">M5+</span>{{ countM5 }}</span>
         <span v-if="countM7 > 0" class="stat-badge stat-m7"><span class="stat-label">M7+</span>{{ countM7 }}</span>
-        <span class="stat-badge stat-live" role="status" :class="{ live: feedStatus === 'Live', partial: feedStatus === 'Partial' }">
+        <span
+          class="stat-badge stat-live"
+          role="status"
+          :class="{ live: feedStatus === 'Live', partial: feedStatus === 'Partial' || feedStatus === 'Degraded', offline: feedStatus === 'Offline' }"
+        >
           <span class="live-dot" aria-hidden="true"></span>{{ feedStatus }}
         </span>
         <span class="stat-badge stat-window"><span class="stat-label">Window</span>{{ selectedFeedLabel }}</span>
@@ -27,21 +37,39 @@
           <span class="stat-label">Japan</span>{{ p2pConnected ? 'JMA live' : 'JMA connecting' }}
         </span>
         <span class="stat-badge stat-source"><span class="stat-label">Sources</span>{{ activeSourceText }}</span>
-        <span class="stat-badge stat-time"><span class="stat-label">Updated</span>{{ lastUpdate }}</span>
+        <span class="stat-badge stat-time" :title="lastUpdateTooltip"><span class="stat-label">{{ usingCachedFallback ? 'Cached' : 'Updated' }}</span>{{ lastUpdate }}</span>
       </div>
       <a class="back-link" href="https://ichenney.com/projects/global-quake/" aria-label="Back to Chenney’s project page">← Chenney</a>
     </header>
 
-    <button class="reset-btn icon-btn" type="button" @click="resetView" title="Reset view" aria-label="Reset map view">
-      <span aria-hidden="true">⌂</span>
+    <button
+      class="reset-btn icon-btn"
+      type="button"
+      :inert="isMobile && mobileSidebarOpen"
+      @click="resetView"
+      title="Reset map view"
+      aria-label="Reset map view"
+    >
+      <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 10.5 12 3l9 7.5" />
+        <path d="M5 9.5V20h5v-5h4v5h5V9.5" />
+      </svg>
     </button>
 
-    <div v-if="feedStatus === 'Offline'" class="offline-bar" role="status">
+    <div v-if="feedStatus === 'Offline'" class="offline-bar" role="status" :inert="isMobile && mobileSidebarOpen">
       <span class="offline-dot" aria-hidden="true"></span>
-      Can't reach the data feeds — retrying automatically. Check your connection.
+      <span>
+        Data feeds unreachable — retrying automatically.
+        <template v-if="lastSuccessfulAt"> Showing cached snapshot from {{ lastUpdate }}.</template>
+      </span>
     </div>
 
-    <div v-if="newAlerts.length" class="alert-bar" :class="{ shifted: !sidebarCollapsed && !isMobile }">
+    <div
+      v-if="newAlerts.length"
+      class="alert-bar"
+      :class="{ shifted: !sidebarCollapsed && !isMobile }"
+      :inert="isMobile && mobileSidebarOpen"
+    >
       <span v-for="alert in newAlerts.slice(0, 3)" :key="alert.id" class="alert-item">
         <b :style="{ color: magColor(alert.mag) }">M{{ formatMag(alert.mag) }}</b>
         <span v-if="alert.source === 'JMA'" class="alert-tag">Japan live</span>
@@ -49,13 +77,22 @@
       </span>
     </div>
 
-    <section v-if="showStrongMotionLayer" class="strong-motion-panel" :class="{ mobile: isMobile }">
+    <section
+      v-if="showStrongMotionLayer"
+      class="strong-motion-panel"
+      :class="{ mobile: isMobile }"
+      :inert="isMobile && mobileSidebarOpen"
+    >
       <div class="strong-motion-head">
         <div>
           <div class="strong-motion-title">NIED Strong-motion Monitor</div>
           <div class="strong-motion-time">{{ strongMotionStatusLabel }}</div>
         </div>
-        <button class="strong-motion-close icon-btn" type="button" aria-label="Hide Japan sensors" @click="toggleStrongMotionLayer">x</button>
+        <button class="strong-motion-close icon-btn" type="button" aria-label="Hide Japan sensors" @click="toggleStrongMotionLayer">
+          <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
       </div>
       <div class="strong-motion-frame">
         <img v-if="strongMotionImageUrl" :src="strongMotionImageUrl" alt="NIED realtime seismic intensity monitor">
@@ -64,9 +101,13 @@
     </section>
 
     <aside
+      id="sidebar-drawer"
       class="sidebar"
-      @keydown.esc="mobileSidebarOpen = false"
-      :aria-hidden="isMobile && !mobileSidebarOpen"
+      :role="isMobile ? 'dialog' : undefined"
+      :aria-modal="isMobile && mobileSidebarOpen ? 'true' : undefined"
+      aria-label="Earthquake list and filters"
+      :aria-hidden="isMobile && !mobileSidebarOpen ? 'true' : undefined"
+      :inert="isMobile && !mobileSidebarOpen"
       :class="{
         collapsed: sidebarCollapsed && !isMobile,
         'mobile-open': isMobile && mobileSidebarOpen,
@@ -75,31 +116,106 @@
     >
       <div class="sidebar-header">
         <div>
-          <h3>{{ filteredEvents.length }} earthquakes</h3>
+          <h2>{{ filteredEvents.length === events.length ? `${events.length} earthquakes` : `${filteredEvents.length} of ${events.length}` }}</h2>
           <p v-if="!sidebarCollapsed || isMobile">{{ selectedFeedLabel }} · {{ sourceStatusLabel }}</p>
         </div>
         <button
+          ref="drawerCloseBtn"
           class="toggle-btn icon-btn"
           type="button"
-          :aria-label="isMobile ? 'Close event list' : (sidebarCollapsed ? 'Expand event list' : 'Collapse event list')"
-          @click="isMobile ? mobileSidebarOpen = false : sidebarCollapsed = !sidebarCollapsed"
+          :aria-label="isMobile ? 'Close earthquake drawer' : (sidebarCollapsed ? 'Expand event list' : 'Collapse event list')"
+          @click="isMobile ? closeMobileDrawer() : (sidebarCollapsed = !sidebarCollapsed)"
         >
-          <span aria-hidden="true">{{ isMobile ? 'x' : (sidebarCollapsed ? '›' : '‹') }}</span>
+          <svg v-if="isMobile" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+          <svg v-else-if="sidebarCollapsed" class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+          <svg v-else class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m15 6-6 6 6 6" />
+          </svg>
         </button>
       </div>
 
-      <div v-if="!sidebarCollapsed || isMobile" class="filters-toggle-row">
-        <button
-          type="button"
-          class="filters-toggle"
-          :aria-expanded="filtersOpen"
-          @click="filtersOpen = !filtersOpen"
-        >
-          <span class="filters-toggle-arrow" aria-hidden="true">{{ filtersOpen ? '▾' : '▸' }}</span>
-          Filters
-          <span class="filters-toggle-hint">{{ filtersOpen ? 'hide' : 'show' }}</span>
-        </button>
+      <div v-if="!sidebarCollapsed || isMobile" class="sidebar-toolbar">
+        <div class="search-box">
+          <label class="sr-only" for="region-search">Search region, place, or source</label>
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            id="region-search"
+            v-model="searchQuery"
+            class="search-input"
+            type="search"
+            placeholder="Search region, place, source…"
+            autocomplete="off"
+          >
+          <button
+            v-if="searchQuery"
+            type="button"
+            class="search-clear icon-btn"
+            aria-label="Clear region search"
+            @click="searchQuery = ''"
+          >
+            <svg class="ui-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="toolbar-actions">
+          <button
+            type="button"
+            class="toolbar-btn"
+            :class="{ active: filtersOpen || activeFilterCount > 0 }"
+            :aria-expanded="filtersOpen"
+            @click="filtersOpen = !filtersOpen"
+          >
+            <span class="filters-toggle-arrow" aria-hidden="true">{{ filtersOpen ? '▾' : '▸' }}</span>
+            <span>Filters</span>
+            <span v-if="activeFilterCount > 0" class="filter-count-pill">{{ activeFilterCount }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="toolbar-btn"
+            :class="{ active: replayEnabled }"
+            :aria-pressed="replayEnabled"
+            @click="toggleReplay"
+          >
+            <svg class="ui-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+            <span>Replay</span>
+          </button>
+
+          <div class="sort-group" role="group" aria-label="Sort earthquakes">
+            <button
+              type="button"
+              class="sort-btn"
+              :class="{ active: sortBy === 'time' }"
+              :aria-pressed="sortBy === 'time'"
+              @click="sortBy = 'time'"
+            >
+              Newest
+            </button>
+            <button
+              type="button"
+              class="sort-btn"
+              :class="{ active: sortBy === 'mag' }"
+              :aria-pressed="sortBy === 'mag'"
+              @click="sortBy = 'mag'"
+            >
+              Strongest
+            </button>
+          </div>
+        </div>
       </div>
+
       <div v-show="filtersOpen && (!sidebarCollapsed || isMobile)" class="sidebar-filters">
         <div class="filter-field">
           <label class="select-label" for="feed-filter">Catalog window</label>
@@ -110,15 +226,40 @@
         <div class="filter-field">
           <label class="select-label" for="mag-filter">Magnitude</label>
           <select id="mag-filter" v-model.number="magFilter" class="filter-select" @change="renderMarkers">
-            <option value="0">All magnitudes</option>
-            <option value="2.5">M2.5+</option>
-            <option value="4">M4.0+</option>
-            <option value="5">M5.0+</option>
-            <option value="6">M6.0+</option>
+            <option :value="0">All magnitudes</option>
+            <option :value="2.5">M2.5+</option>
+            <option :value="4">M4.0+</option>
+            <option :value="5">M5.0+</option>
+            <option :value="6">M6.0+</option>
           </select>
         </div>
+        <div class="filter-field">
+          <label class="select-label" for="depth-filter">Depth band</label>
+          <select id="depth-filter" v-model="depthFilter" class="filter-select" @change="renderMarkers">
+            <option value="all">All depths</option>
+            <option value="shallow">Shallow (≤70 km)</option>
+            <option value="intermediate">Intermediate (70–300 km)</option>
+            <option value="deep">Deep (&gt;300 km)</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label class="select-label" for="source-match-filter">Agency view</label>
+          <select id="source-match-filter" v-model="sourceMatchFilter" class="filter-select" @change="renderMarkers">
+            <option value="all">All agencies</option>
+            <option value="multi">Multi-source (2+)</option>
+            <option value="usgs">USGS only</option>
+            <option value="emsc">EMSC only</option>
+            <option value="gfz">GFZ only</option>
+            <option value="geonet">GeoNet only</option>
+            <option value="jma">JMA only</option>
+          </select>
+        </div>
+
         <div class="filter-field source-field">
-          <div class="select-label">Sources</div>
+          <div class="select-label-row">
+            <span class="select-label">Data feeds</span>
+            <button v-if="hasActiveFilters" type="button" class="mini-link" @click="resetAllFilters">Reset filters</button>
+          </div>
           <div class="source-toggles">
             <button
               v-for="source in sourceOptions"
@@ -129,19 +270,21 @@
                 active: selectedSources.includes(source.key),
                 'source-error': sourceHealth[source.key] === 'error',
                 'source-empty': sourceHealth[source.key] === 'empty',
+                'source-stale': sourceHealth[source.key] === 'stale',
               }"
               :aria-pressed="selectedSources.includes(source.key)"
               :title="sourceHealthText(source.key)"
               @click="toggleSource(source.key)"
             >
-              {{ source.label }}
+              <span>{{ source.label }}</span>
               <small v-if="selectedSources.includes(source.key)">{{ sourceState(source.key) }}</small>
             </button>
           </div>
         </div>
+
         <div class="filter-field layer-field">
-          <div class="select-label">Map layers</div>
-          <div class="option-stack">
+          <div class="select-label">Map layers &amp; alerts</div>
+          <div class="option-grid">
             <button
               type="button"
               class="layer-toggle"
@@ -150,7 +293,7 @@
               @click="toggleDepthRings"
             >
               <span class="toggle-dot" aria-hidden="true"></span>
-              Depth rings
+              <span>Depth rings</span>
             </button>
             <button
               type="button"
@@ -160,7 +303,7 @@
               @click="toggleTectonicPlates"
             >
               <span class="toggle-dot" aria-hidden="true"></span>
-              Plate boundaries
+              <span>Plates</span>
             </button>
             <button
               type="button"
@@ -170,8 +313,7 @@
               @click="toggleStrongMotionLayer"
             >
               <span class="toggle-dot" aria-hidden="true"></span>
-              Japan sensors
-              <span class="layer-status">{{ strongMotionStatusLabel }}</span>
+              <span>JP sensors</span>
             </button>
             <button
               type="button"
@@ -181,7 +323,7 @@
               @click="toggleAudioAlerts"
             >
               <span class="toggle-dot" aria-hidden="true"></span>
-              M5+ sound
+              <span>M5+ sound</span>
             </button>
             <button
               type="button"
@@ -191,7 +333,7 @@
               @click="liveFocusEnabled = !liveFocusEnabled"
             >
               <span class="toggle-dot" aria-hidden="true"></span>
-              Live focus M5+
+              <span>Live focus</span>
             </button>
             <button
               type="button"
@@ -201,7 +343,7 @@
               @click="toggleLocate"
             >
               <span class="toggle-dot" aria-hidden="true"></span>
-              Wave times for me
+              <span>Wave ETA</span>
             </button>
             <button
               type="button"
@@ -211,7 +353,7 @@
               @click="toggleDesktopNotifications"
             >
               <span class="toggle-dot" aria-hidden="true"></span>
-              Local notify
+              <span>Notify</span>
             </button>
             <button
               type="button"
@@ -221,13 +363,20 @@
               @click="toggleTimeMode"
             >
               <span class="toggle-dot" aria-hidden="true"></span>
-              UTC time
+              <span>UTC time</span>
             </button>
           </div>
         </div>
-        <div class="filter-field export-field">
-          <div class="select-label">Export</div>
-          <div class="export-actions">
+
+        <div class="filter-field quick-field">
+          <div class="select-label">Quick focus &amp; export</div>
+          <div class="quick-actions four-up">
+            <button type="button" class="quick-action" :disabled="!latestEvent" @click="latestEvent && focusEvent(latestEvent)">
+              Latest
+            </button>
+            <button type="button" class="quick-action" :disabled="!strongestEvent" @click="strongestEvent && focusEvent(strongestEvent)">
+              Strongest
+            </button>
             <button type="button" class="quick-action" :disabled="!filteredEvents.length" @click="exportEvents('csv')">
               CSV
             </button>
@@ -236,87 +385,50 @@
             </button>
           </div>
         </div>
-        <div class="filter-field replay-field">
-          <div class="select-label">Historical replay</div>
-          <div class="replay-box" :class="{ active: replayEnabled }">
-            <div class="replay-row">
-              <button
-                type="button"
-                class="layer-toggle replay-main"
-                :class="{ active: replayEnabled }"
-                :aria-pressed="replayEnabled"
-                @click="toggleReplay"
-              >
-                <span class="toggle-dot" aria-hidden="true"></span>
-                Replay mode
-              </button>
-              <button type="button" class="quick-action replay-play" :disabled="!replayEnabled || !baseFilteredEvents.length" @click="toggleReplayPlayback">
-                {{ replayPlaying ? 'Pause' : 'Play' }}
-              </button>
-            </div>
-            <input
-              class="replay-slider"
-              type="range"
-              min="0"
-              max="100"
-              step="1"
-              :value="replayProgress"
-              :disabled="!replayEnabled || !baseFilteredEvents.length"
-              @input="setReplayProgress($event.target.value)"
-            >
-            <div class="replay-meta">
-              <span>{{ replayEnabled ? replayTimeLabel : 'Off' }}</span>
-              <button type="button" class="mini-link" :disabled="!replayEnabled" @click="resetReplay">Reset</button>
-            </div>
-          </div>
-        </div>
-        <div class="filter-field quick-field">
-          <div class="select-label">Quick focus</div>
-          <div class="quick-actions">
-            <button type="button" class="quick-action" :disabled="!latestEvent" @click="latestEvent && focusEvent(latestEvent)">
-              Latest
-            </button>
-            <button type="button" class="quick-action" :disabled="!strongestEvent" @click="strongestEvent && focusEvent(strongestEvent)">
-              Strongest
-            </button>
-          </div>
-        </div>
       </div>
 
-      <div v-if="!sidebarCollapsed || isMobile" class="sidebar-list">
-        <div v-if="hiddenEventCount > 0" class="list-limit-note">
-          Showing {{ displayedEvents.length }} of {{ filteredEvents.length }} events.
+      <div v-if="!sidebarCollapsed || isMobile" ref="sidebarListRef" class="sidebar-list">
+        <div v-if="hiddenEventCount > 0 || hasActiveFilters" class="list-limit-note">
+          <span>Showing {{ displayedEvents.length }} of {{ filteredEvents.length }} matching events<template v-if="filteredEvents.length !== events.length"> ({{ events.length }} total)</template>.</span>
+          <button v-if="hasActiveFilters" type="button" class="mini-link" @click="resetAllFilters">Clear</button>
         </div>
         <button
           v-for="eq in displayedEvents"
           :key="eq.id"
+          :data-eq-id="eq.id"
           type="button"
           class="event-card"
-          :class="{ significant: eq.mag >= 5, major: eq.mag >= 7 }"
+          :class="{
+            significant: eq.mag >= 5,
+            major: eq.mag >= 7,
+            selected: isSelectedEvent(eq),
+          }"
+          :aria-current="isSelectedEvent(eq) ? 'true' : undefined"
           @click="focusEvent(eq)"
         >
-          <span class="mag-badge" :style="{ background: magColor(eq.mag) }">{{ formatMag(eq.mag) }}</span>
+          <span class="mag-badge" :style="{ background: magColor(eq.mag), color: magTextColor(eq.mag) }">{{ formatMag(eq.mag) }}</span>
           <span class="event-info">
-            <span class="event-place">
-              {{ eq.place || 'Unknown location' }}
-              <span v-if="eq.tsunami" class="event-flag" :class="{ danger: eq.tsunami !== 'None' }">
-                Tsunami {{ eq.tsunami }}
-              </span>
+            <span class="event-place-row">
+              <span class="event-place-text">{{ eq.place || 'Unknown location' }}</span>
+              <span v-if="eq.tsunami" class="event-flag danger">Tsunami</span>
             </span>
             <span class="event-meta">
-            <span class="event-source" :class="{ multi: sourceCount(eq.source) > 1 }">
-              {{ eq.source }}
-              <span
-                v-if="sourceCount(eq.source) > 1"
-                class="confirm-badge"
-                title="Confirmed by multiple independent catalogs"
-              >
-                ✓{{ sourceCount(eq.source) }}
+              <span class="event-source" :class="{ multi: sourceCount(eq.source) > 1 }">
+                {{ eq.source }}
+                <span
+                  v-if="sourceCount(eq.source) > 1"
+                  class="confirm-badge"
+                  title="Confirmed by multiple independent catalogs"
+                >
+                  ✓{{ sourceCount(eq.source) }}
+                </span>
               </span>
-            </span>
-              <span>{{ eq.depth?.toFixed(0) || '?' }}km</span>
+              <span class="meta-depth">
+                <span class="depth-dot" :style="{ background: depthColor(eq.depth) }" aria-hidden="true"></span>
+                {{ formatDepth(eq.depth) }}
+              </span>
               <span v-if="eq.intensityLabel" class="event-mmi" :style="{ color: mmiColor(eq.mmi) }">{{ eq.intensityLabel }}</span>
-              <span v-else-if="eq.mmi != null" class="event-mmi" :style="{ color: mmiColor(eq.mmi) }">MMI {{ romanMmi(eq.mmi) }}</span>
+              <span v-else-if="eq.mmi != null && eq.mmi >= 1" class="event-mmi" :style="{ color: mmiColor(eq.mmi) }">MMI {{ romanMmi(eq.mmi) }}</span>
               <span>{{ timeAgo(eq.time) }}</span>
             </span>
           </span>
@@ -339,76 +451,238 @@
           Collapse list
         </button>
         <div v-if="filteredEvents.length === 0" class="empty-state">
-          {{ emptyMessage }}
+          <p class="empty-title">No earthquakes shown</p>
+          <p class="empty-desc">{{ emptyMessage }}</p>
+          <button v-if="hasActiveFilters && events.length" type="button" class="empty-reset-btn" @click="resetAllFilters">
+            Reset filters ({{ events.length }} available)
+          </button>
+          <button v-else-if="!selectedSources.length" type="button" class="empty-reset-btn" @click="enableAllSources">
+            Enable all feeds
+          </button>
         </div>
       </div>
     </aside>
 
-    <div v-if="isMobile && mobileSidebarOpen" class="sidebar-backdrop" @click="mobileSidebarOpen = false"></div>
+    <div
+      v-if="isMobile && mobileSidebarOpen"
+      class="sidebar-backdrop"
+      aria-hidden="true"
+      @click="closeMobileDrawer"
+    ></div>
 
-    <main ref="mapContainer" class="map-container"></main>
+    <main ref="mapContainer" class="map-container" :inert="isMobile && mobileSidebarOpen"></main>
 
-    <section v-if="selectedEvent && !liveFocusEvent" class="detail-panel" :class="{ shifted: !sidebarCollapsed && !isMobile }">
-      <button class="detail-close icon-btn" type="button" aria-label="Close event details" @click="selectedEvent = null">x</button>
-      <div class="detail-mag" :style="{ color: magColor(selectedEvent.mag) }">M{{ formatMag(selectedEvent.mag) }}</div>
-      <div class="detail-place">{{ selectedEvent.place || 'Unknown location' }}</div>
-      <div class="detail-grid">
-        <div class="detail-item">
-          <span class="detail-label">Time</span>
-          <span class="detail-value">{{ formatEventTime(selectedEvent.time) }}</span>
-        </div>
-        <div class="detail-item">
-          <span class="detail-label">Depth</span>
-          <span class="detail-value">{{ selectedEvent.depth?.toFixed(1) || '?' }} km</span>
-        </div>
-        <div v-if="selectedEvent.mmi != null" class="detail-item">
-          <span class="detail-label">Max Intensity</span>
-          <span class="detail-value" :style="{ color: mmiColor(selectedEvent.mmi) }">MMI {{ romanMmi(selectedEvent.mmi) }}</span>
-        </div>
-        <div v-if="selectedEvent.felt" class="detail-item">
-          <span class="detail-label">Felt Reports</span>
-          <span class="detail-value">{{ selectedEvent.felt }}</span>
-        </div>
-        <div class="detail-item">
-          <span class="detail-label">Source</span>
-          <span class="detail-value">
-            {{ selectedEvent.source }}
-            <span v-if="sourceCount(selectedEvent.source) > 1" class="confirm-badge inline">
-              ✓ cross-checked by {{ sourceCount(selectedEvent.source) }} catalogs
-            </span>
-          </span>
-        </div>
-        <div v-if="selectedEvent.felt" class="detail-item">
-          <span class="detail-label">Felt reports</span>
-          <span class="detail-value">{{ selectedEvent.felt }}</span>
-        </div>
-        <div v-if="selectedEvent.cdi" class="detail-item">
-          <span class="detail-label">Community intensity</span>
-          <span class="detail-value" :style="{ color: mmiColor(Math.min(selectedEvent.cdi, 10)) }">
-            MMI {{ romanMmi(Math.min(selectedEvent.cdi, 10)) }}
-          </span>
-        </div>
-        <div v-if="selectedEvent.intensityLabel" class="detail-item">
-          <span class="detail-label">JMA intensity</span>
-          <span class="detail-value" :style="{ color: mmiColor(selectedEvent.mmi) }">
-            {{ selectedEvent.intensityLabel }}
-          </span>
-        </div>
-        <div v-if="selectedEvent.detail || selectedEvent.url" class="detail-action-row">
-          <button type="button" class="detail-action" @click="loadShakeMap(selectedEvent)">
-            MMI ShakeMap
+    <section
+      v-if="replayEnabled"
+      class="replay-hud"
+      aria-label="Historical replay controls"
+      :class="{ shifted: !sidebarCollapsed && !isMobile, 'below-alert': newAlerts.length > 0 }"
+      :inert="isMobile && mobileSidebarOpen"
+    >
+      <div class="replay-hud-top">
+        <div class="replay-hud-controls">
+          <button
+            type="button"
+            class="replay-ctrl-btn primary"
+            :disabled="!baseFilteredEvents.length"
+            :aria-label="replayPlaying ? 'Pause replay' : 'Play replay'"
+            @click="toggleReplayPlayback"
+          >
+            <svg v-if="replayPlaying" class="ui-icon-xs" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="6" y="5" width="4" height="14" rx="1" />
+              <rect x="14" y="5" width="4" height="14" rx="1" />
+            </svg>
+            <svg v-else class="ui-icon-xs" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M7 5v14l12-7z" />
+            </svg>
+            <span>{{ replayPlaying ? 'Pause' : 'Play' }}</span>
           </button>
-          <a v-if="selectedEvent.url" class="detail-action" :href="selectedEvent.url" target="_blank" rel="noopener noreferrer">Source page</a>
+          <button
+            type="button"
+            class="replay-ctrl-btn"
+            :disabled="!baseFilteredEvents.length"
+            aria-label="Step to previous earthquake"
+            title="Previous earthquake"
+            @click="stepReplay(-1)"
+          >
+            <svg class="ui-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 6v12M18 6l-8 6 8 6z" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="replay-ctrl-btn"
+            :disabled="!baseFilteredEvents.length"
+            aria-label="Step to next earthquake"
+            title="Next earthquake"
+            @click="stepReplay(1)"
+          >
+            <svg class="ui-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6v12M6 6l8 6-8 6z" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="replay-ctrl-btn speed"
+            :aria-label="`Replay speed ${replaySpeed}x. Click to change`"
+            @click="cycleReplaySpeed"
+          >
+            {{ replaySpeed }}×
+          </button>
         </div>
-        <div v-if="selectedEvent.tsunami" class="detail-item">
-          <span class="detail-label">Tsunami</span>
-          <span class="detail-value danger">{{ selectedEvent.tsunami }}</span>
+
+        <div class="replay-hud-actions">
+          <span class="replay-count">{{ filteredEvents.length }} / {{ baseFilteredEvents.length }}</span>
+          <button type="button" class="mini-link" :disabled="!baseFilteredEvents.length" @click="resetReplay">Reset</button>
+          <button type="button" class="replay-close icon-btn" aria-label="Exit replay mode" @click="toggleReplay">
+            <svg class="ui-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
         </div>
+      </div>
+
+      <div class="replay-slider-row">
+        <label class="sr-only" for="replay-timeline-slider">Replay timeline position</label>
+        <input
+          id="replay-timeline-slider"
+          class="replay-slider"
+          type="range"
+          min="0"
+          max="100"
+          step="0.5"
+          :value="replayProgress"
+          :aria-valuetext="`${replayTimeLabel}, ${filteredEvents.length} of ${baseFilteredEvents.length} events`"
+          :style="{ '--slider-progress': `${replayProgress}%` }"
+          :disabled="!baseFilteredEvents.length"
+          @input="setReplayProgress($event.target.value)"
+        >
+      </div>
+
+      <div class="replay-hud-times">
+        <span>{{ replayBounds.start ? formatEventTime(replayBounds.start) : '—' }}</span>
+        <strong class="replay-current-time">{{ replayTimeLabel }}</strong>
+        <span>{{ replayBounds.end ? formatEventTime(replayBounds.end) : '—' }}</span>
       </div>
     </section>
 
-    <section v-if="shakeMap.open" class="shakemap-panel" :class="{ shifted: !sidebarCollapsed && !isMobile }">
-      <button class="detail-close icon-btn" type="button" aria-label="Close ShakeMap" @click="closeShakeMap">x</button>
+    <section
+      v-if="visibleSelectedEvent && !liveFocusEvent"
+      class="detail-panel"
+      aria-label="Selected earthquake details"
+      :class="{ shifted: !sidebarCollapsed && !isMobile }"
+      :inert="isMobile && mobileSidebarOpen"
+    >
+      <button class="detail-close icon-btn" type="button" aria-label="Close event details" @click="selectedEvent = null">
+        <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+
+      <div class="detail-header-row">
+        <span class="detail-mag-pill" :style="{ background: magColor(visibleSelectedEvent.mag), color: magTextColor(visibleSelectedEvent.mag) }">
+          M{{ formatMag(visibleSelectedEvent.mag) }}
+        </span>
+        <span class="detail-depth-pill">
+          <span class="depth-dot" :style="{ background: depthColor(visibleSelectedEvent.depth) }" aria-hidden="true"></span>
+          {{ depthLabel(visibleSelectedEvent.depth) }} · {{ formatDepth(visibleSelectedEvent.depth, 1) }}
+        </span>
+        <span v-if="visibleSelectedEvent.tsunami" class="detail-alert-pill danger">
+          Tsunami {{ typeof visibleSelectedEvent.tsunami === 'string' ? visibleSelectedEvent.tsunami : 'Flag' }}
+        </span>
+        <span v-else-if="visibleSelectedEvent.alert" class="detail-alert-pill" :class="`pager-${visibleSelectedEvent.alert}`">
+          PAGER {{ visibleSelectedEvent.alert }}
+        </span>
+        <span v-else-if="visibleSelectedEvent.mag >= 6" class="detail-alert-pill warn">
+          Strong M6+
+        </span>
+      </div>
+
+      <h2 class="detail-place">{{ visibleSelectedEvent.place || 'Unknown location' }}</h2>
+
+      <div class="detail-grid">
+        <div class="detail-item">
+          <span class="detail-label">Origin time</span>
+          <span class="detail-value">
+            {{ formatEventTime(visibleSelectedEvent.time) }} ·
+            <span class="nowrap">{{ timeAgo(visibleSelectedEvent.time) }}</span>
+          </span>
+        </div>
+        <div class="detail-item">
+          <span class="detail-label">Coordinates</span>
+          <span class="detail-value detail-coords-val">
+            <span>{{ formatCoords(visibleSelectedEvent.lat, visibleSelectedEvent.lng) }}</span>
+            <button type="button" class="copy-coords-btn" @click="copyEventCoords(visibleSelectedEvent)">
+              {{ copiedCoordsId === visibleSelectedEvent.id ? 'Copied' : 'Copy' }}
+            </button>
+          </span>
+        </div>
+        <div v-if="selectedDistanceKm != null" class="detail-item">
+          <span class="detail-label">Distance</span>
+          <span class="detail-value">{{ selectedDistanceKm.toFixed(0) }} km from you</span>
+        </div>
+        <div v-if="visibleSelectedEvent.mmi != null && visibleSelectedEvent.mmi >= 1" class="detail-item">
+          <span class="detail-label">Max intensity</span>
+          <span class="detail-value" :style="{ color: mmiColor(visibleSelectedEvent.mmi) }">MMI {{ romanMmi(visibleSelectedEvent.mmi) }}</span>
+        </div>
+        <div v-if="visibleSelectedEvent.intensityLabel" class="detail-item">
+          <span class="detail-label">JMA intensity</span>
+          <span class="detail-value" :style="{ color: mmiColor(visibleSelectedEvent.mmi) }">
+            {{ visibleSelectedEvent.intensityLabel }}
+          </span>
+        </div>
+        <div v-if="visibleSelectedEvent.felt" class="detail-item">
+          <span class="detail-label">Felt reports</span>
+          <span class="detail-value">{{ visibleSelectedEvent.felt }}</span>
+        </div>
+        <div v-if="visibleSelectedEvent.cdi && visibleSelectedEvent.cdi >= 1" class="detail-item">
+          <span class="detail-label">Community intensity</span>
+          <span class="detail-value" :style="{ color: mmiColor(Math.min(visibleSelectedEvent.cdi, 10)) }">
+            MMI {{ romanMmi(Math.min(visibleSelectedEvent.cdi, 10)) }}
+          </span>
+        </div>
+        <div class="detail-item">
+          <span class="detail-label">Catalogs</span>
+          <span class="detail-value">
+            {{ visibleSelectedEvent.source }}
+            <span v-if="sourceCount(visibleSelectedEvent.source) > 1" class="confirm-badge inline">
+              ✓{{ sourceCount(visibleSelectedEvent.source) }} confirmed
+            </span>
+          </span>
+        </div>
+      </div>
+
+      <div class="detail-action-row">
+        <button type="button" class="detail-action" @click="focusEvent(visibleSelectedEvent)">
+          Center map
+        </button>
+        <button v-if="visibleSelectedEvent.detail" type="button" class="detail-action" @click="loadShakeMap(visibleSelectedEvent)">
+          MMI ShakeMap
+        </button>
+        <a
+          v-for="link in selectedSourceLinks"
+          :key="link.url"
+          class="detail-action"
+          :href="link.url"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {{ link.source }} ↗
+        </a>
+      </div>
+    </section>
+
+    <section
+      v-if="shakeMap.open"
+      class="shakemap-panel"
+      :class="{ shifted: !sidebarCollapsed && !isMobile }"
+      :inert="isMobile && mobileSidebarOpen"
+    >
+      <button class="detail-close icon-btn" type="button" aria-label="Close ShakeMap" @click="closeShakeMap">
+        <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
       <div class="shakemap-title">MMI ShakeMap</div>
       <div class="shakemap-subtitle">{{ shakeMap.place || 'Selected event' }}</div>
       <div v-if="shakeMap.loading" class="shakemap-state">Loading ShakeMap...</div>
@@ -421,7 +695,12 @@
       </div>
     </section>
 
-    <section v-if="liveFocusEvent" class="broadcast-panel" :class="{ shifted: !sidebarCollapsed && !isMobile }">
+    <section
+      v-if="liveFocusEvent"
+      class="broadcast-panel"
+      :class="{ shifted: !sidebarCollapsed && !isMobile }"
+      :inert="isMobile && mobileSidebarOpen"
+    >
       <div class="broadcast-kicker">
         <span class="broadcast-live-dot" aria-hidden="true"></span>
         Major earthquake detected
@@ -444,12 +723,16 @@
           <div class="broadcast-message">{{ liveFocusMessage(liveFocusEvent) }}</div>
           <div class="broadcast-meta">
             <span>{{ formatEventTime(liveFocusEvent.time) }}</span>
-            <span>{{ liveFocusEvent.depth?.toFixed(1) || '?' }} km deep</span>
+            <span>{{ formatDepth(liveFocusEvent.depth, 1) }} deep</span>
             <span>{{ liveFocusEvent.source || 'Unknown source' }}</span>
           </div>
         </div>
       </div>
-      <button class="broadcast-close icon-btn" type="button" aria-label="Close live focus" @click="clearLiveFocus">x</button>
+      <button class="broadcast-close icon-btn" type="button" aria-label="Close live focus" @click="clearLiveFocus">
+        <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
     </section>
 
     <section
@@ -457,12 +740,17 @@
       class="eew-panel"
       :class="{ cancelled: eew.cancelled, shifted: !sidebarCollapsed && !isMobile }"
       aria-live="polite"
+      :inert="isMobile && mobileSidebarOpen"
     >
       <div class="eew-head">
         <span class="eew-pulse" aria-hidden="true"></span>
         <span class="eew-title">Japan Earthquake Early Warning</span>
         <span v-if="eew.cancelled" class="eew-cancelled">Cancelled</span>
-        <button class="icon-btn eew-close" type="button" aria-label="Dismiss early warning" @click="eew = null">x</button>
+        <button class="icon-btn eew-close" type="button" aria-label="Dismiss early warning" @click="eew = null">
+          <svg class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
       </div>
 
       <div class="eew-main">
@@ -474,7 +762,7 @@
         </div>
         <div class="eew-meta">
           <span v-if="eew.place">{{ eew.place }}</span>
-          <span>{{ eew.depth?.toFixed(0) || '?' }}km deep</span>
+          <span>{{ formatDepth(eew.depth) }} deep</span>
           <span>{{ eew.areas.length }} area{{ eew.areas.length === 1 ? '' : 's' }} reported</span>
         </div>
       </div>
@@ -496,8 +784,9 @@
     <section
       v-if="waveStatus"
       class="wave-panel"
-      :class="{ unavailable: waveStatus.status === 'unavailable' }"
+      :class="{ unavailable: waveStatus.status === 'unavailable', shifted: !sidebarCollapsed && !isMobile }"
       aria-live="polite"
+      :inert="isMobile && mobileSidebarOpen"
     >
       <template v-if="waveStatus.status === 'unavailable'">
         <div class="wave-head">
@@ -538,30 +827,49 @@
       </template>
     </section>
 
-    <section class="legend-panel" :class="{ open: legendOpen, mobile: isMobile }">
+    <section
+      class="legend-panel"
+      :class="{ open: legendOpen, mobile: isMobile }"
+      :inert="isMobile && mobileSidebarOpen"
+      aria-label="Map legend"
+    >
       <button
         v-if="isMobile"
         class="legend-toggle icon-btn"
         type="button"
-        :aria-label="legendOpen ? 'Close legend' : 'Open legend'"
+        :aria-label="legendOpen ? 'Close map legend' : 'Open map legend'"
         :aria-expanded="legendOpen"
         @click="legendOpen = !legendOpen"
       >
-        <span aria-hidden="true">{{ legendOpen ? 'x' : '▥' }}</span>
+        <svg v-if="legendOpen" class="ui-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+        <template v-else>
+          <svg class="ui-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="2.5" />
+            <circle cx="7" cy="17" r="2.5" />
+            <path d="M12 7h8M12 17h8" />
+          </svg>
+          <span class="legend-btn-text">Key</span>
+        </template>
       </button>
       <template v-if="!isMobile || legendOpen">
         <div class="legend-section">
           <div class="legend-title">Magnitude</div>
-          <div v-for="item in magLegend" :key="item.label" class="legend-row">
-            <span class="legend-dot" :style="{ background: item.color }"></span>
-            <span class="legend-label">{{ item.label }}</span>
+          <div class="legend-grid">
+            <div v-for="item in magLegend" :key="item.label" class="legend-row">
+              <span class="legend-dot" :style="{ background: item.color }"></span>
+              <span class="legend-label">{{ item.label }}</span>
+            </div>
           </div>
         </div>
         <div v-if="showDepthRings" class="legend-section">
-          <div class="legend-title">Depth</div>
-          <div v-for="item in depthLegend" :key="item.label" class="legend-row">
-            <span class="legend-dot depth-ring" :style="{ borderColor: item.color }"></span>
-            <span class="legend-label">{{ item.label }}</span>
+          <div class="legend-title">Depth ring</div>
+          <div class="legend-grid">
+            <div v-for="item in depthLegend" :key="item.label" class="legend-row">
+              <span class="legend-dot depth-ring" :style="{ borderColor: item.color }"></span>
+              <span class="legend-label">{{ item.label }}</span>
+            </div>
           </div>
         </div>
       </template>
@@ -594,12 +902,21 @@ import {
   computeWaveStatus,
   inCatalogWindow,
   dedupeEvents,
+  depthLabel,
   estimatedIntensity,
+  filterEvents,
+  formatCoords,
+  greatCircleKm,
   intensityColor,
+  isSameEarthquake,
   magColor,
+  magTextColor,
   mmiColor,
+  reconcileSelectedEvent,
   romanMmi,
   safeText,
+  sortEvents,
+  stepReplayTargetProgress,
 } from './utils/geo.js'
 
 const catalogWindows = [
@@ -620,30 +937,46 @@ const sourceOptions = [
 ]
 
 const magLegend = [
-  { label: 'M1-2', color: '#44bb44' },
-  { label: 'M3-4', color: '#ffcc00' },
-  { label: 'M5-6', color: '#ff8800' },
-  { label: 'M7+', color: '#ff2222' },
+  { label: '<M2', color: '#66ccff' },
+  { label: 'M2–3', color: '#44bb44' },
+  { label: 'M3–4', color: '#aacc00' },
+  { label: 'M4–5', color: '#ffcc00' },
+  { label: 'M5–6', color: '#ff8800' },
+  { label: 'M6–7', color: '#ff6600' },
+  { label: 'M7–8', color: '#ff2222' },
+  { label: 'M8+', color: '#cc00cc' },
 ]
 
 const depthLegend = [
-  { label: '0-10 km', color: '#8ef6ff' },
-  { label: '10-30 km', color: '#37d4d8' },
-  { label: '30-70 km', color: '#2ea8ff' },
-  { label: '70-150 km', color: '#3476d8' },
-  { label: '150-300 km', color: '#5156b8' },
+  { label: '0–10 km', color: '#8ef6ff' },
+  { label: '10–30 km', color: '#37d4d8' },
+  { label: '30–70 km', color: '#2ea8ff' },
+  { label: '70–150 km', color: '#3476d8' },
+  { label: '150–300 km', color: '#5156b8' },
   { label: '300+ km', color: '#6b4aa5' },
 ]
 
+const REPLAY_SPEEDS = [1, 2, 4, 8]
+
 const mapContainer = ref(null)
+const mobileMenuBtn = ref(null)
+const drawerCloseBtn = ref(null)
+const sidebarListRef = ref(null)
 const events = ref([])
 const newAlerts = ref([])
 const newIds = ref(new Set())
 const currentFeed = ref('all_day')
 const selectedSources = ref(['usgs', 'emsc', 'gfz', 'geonet', 'jma'])
 const magFilter = ref(0)
+const depthFilter = ref('all')
+const sourceMatchFilter = ref('all')
+const searchQuery = ref('')
+const sortBy = ref('time')
 const selectedEvent = ref(null)
+const copiedCoordsId = ref(null)
 const lastUpdate = ref('-')
+const lastSuccessfulAt = ref(0)
+const usingCachedFallback = ref(false)
 const requestFailed = ref(false)
 const loadingData = ref(false)
 const showDepthRings = ref(false)
@@ -659,6 +992,8 @@ const timeMode = ref('local')
 const replayEnabled = ref(false)
 const replayPlaying = ref(false)
 const replayProgress = ref(100)
+const replaySpeed = ref(1)
+const replayLockedBounds = ref(null)
 const sidebarCollapsed = ref(true)
 // The filter panel used to eat 90%+ of the sidebar height (measured: 697px of
 // 711px on desktop), squeezing the event list to a sliver. Collapsible by
@@ -697,6 +1032,7 @@ const liveFocusEvent = ref(null)
 
 let map = null
 let markerLayer = null
+let selectionLayer = null
 let effectLayer = null
 let epicenterEffectMarker = null
 let strongMotionTimer = null
@@ -714,6 +1050,9 @@ let lastFetchTime = 0
 let loadRequestId = 0
 let initialLoadDone = false
 let suppressNextFreshAlerts = false
+let copiedCoordsTimer = null
+let catalogEventsRaw = []
+let jmaLiveEvents = []
 let knownIds = new Set()
 // knownIds only ever grew, so a long-lived tab accumulated every event id ever
 // seen. Cap it and drop the oldest entries on overflow.
@@ -737,6 +1076,7 @@ let lastAudioAlertAt = 0
 let replayTimer = null
 let liveFocusTimer = null
 const feedCache = new Map()
+const sourceCache = new Map()
 // Raw USGS FeatureCollections keyed by feed, so a 304 Not Modified can reuse
 // the previous payload instead of re-downloading up to 1.5 MB (all_week).
 const rawUsgsCache = new Map()
@@ -749,6 +1089,9 @@ const persistedRefs = {
   currentFeed,
   selectedSources,
   magFilter,
+  depthFilter,
+  sortBy,
+  replaySpeed,
   showDepthRings,
   showTectonicPlates,
   audioAlertsEnabled,
@@ -815,18 +1158,35 @@ const S_WAVE_KM_PER_SEC = 3.5
 
 const selectedFeed = computed(() => catalogWindows.find(feed => feed.key === currentFeed.value) || catalogWindows[1])
 const selectedFeedLabel = computed(() => selectedFeed.value.label)
-const sortedEvents = computed(() => [...events.value].sort((a, b) => b.time - a.time))
-const baseFilteredEvents = computed(() => {
-  if (magFilter.value <= 0) return sortedEvents.value
-  return sortedEvents.value.filter(event => event.mag >= magFilter.value)
+const sortedEvents = computed(() => sortEvents(events.value, sortBy.value))
+const activeFilterCount = computed(() => {
+  let count = 0
+  if (magFilter.value > 0) count++
+  if (depthFilter.value !== 'all') count++
+  if (sourceMatchFilter.value !== 'all') count++
+  if (searchQuery.value.trim()) count++
+  return count
 })
-const replayBounds = computed(() => {
-  const items = baseFilteredEvents.value
+const hasActiveFilters = computed(() => activeFilterCount.value > 0)
+const baseFilteredEvents = computed(() => filterEvents(sortedEvents.value, {
+  minMag: magFilter.value,
+  depthBand: depthFilter.value,
+  sourceFilter: sourceMatchFilter.value,
+  query: searchQuery.value,
+}))
+
+function computeReplayBounds(items) {
   if (!items.length) return { start: 0, end: 0, span: 0 }
   const times = items.map(event => event.time).filter(Number.isFinite)
+  if (!times.length) return { start: 0, end: 0, span: 0 }
   const start = Math.min(...times)
   const end = Math.max(...times)
   return { start, end, span: Math.max(1, end - start) }
+}
+
+const replayBounds = computed(() => {
+  if (replayEnabled.value && replayLockedBounds.value) return replayLockedBounds.value
+  return computeReplayBounds(baseFilteredEvents.value)
 })
 const replayTime = computed(() => {
   if (!replayEnabled.value) return replayBounds.value.end
@@ -858,11 +1218,30 @@ function collapseEventList() {
 }
 const countM5 = computed(() => events.value.filter(event => event.mag >= 5).length)
 const countM7 = computed(() => events.value.filter(event => event.mag >= 7).length)
-const latestEvent = computed(() => sortedEvents.value[0] || null)
-const strongestEvent = computed(() => sortedEvents.value.reduce((best, event) => {
+const latestEvent = computed(() => [...events.value].sort((a, b) => (b.time || 0) - (a.time || 0))[0] || null)
+const strongestEvent = computed(() => events.value.reduce((best, event) => {
   if (!best) return event
   return (event.mag ?? -1) > (best.mag ?? -1) ? event : best
 }, null))
+const visibleSelectedEvent = computed(() => {
+  const eq = selectedEvent.value
+  if (!eq) return null
+  if (!replayEnabled.value) return eq
+  return filteredEvents.value.some(item => isSelectedEvent(item)) ? eq : null
+})
+const selectedDistanceKm = computed(() => {
+  if (!userLocation.value || !visibleSelectedEvent.value) return null
+  const km = greatCircleKm(userLocation.value.lat, userLocation.value.lng, visibleSelectedEvent.value.lat, visibleSelectedEvent.value.lng)
+  return Number.isFinite(km) ? km : null
+})
+const selectedSourceLinks = computed(() => {
+  const eq = visibleSelectedEvent.value
+  if (!eq) return []
+  const raw = Array.isArray(eq.sourceLinks) && eq.sourceLinks.length
+    ? eq.sourceLinks
+    : (eq.url ? [{ source: eq.source || 'Source', url: eq.url }] : [])
+  return raw.filter(link => link?.url && /^https?:\/\//.test(link.url))
+})
 function sourceState(key) {
   if (key === 'jma') return p2pConnected.value ? 'Live' : 'Connecting'
   if (requestFailed.value) return 'Failed'
@@ -874,7 +1253,15 @@ const feedStatus = computed(() => {
   if (!selectedSources.value.length) return 'Paused'
   if (loadingData.value) return 'Loading'
   if (!activeSources.value.length) return selectedSources.value.every(key => key === 'jma') ? 'Waiting' : 'Offline'
+  if (usingCachedFallback.value) return 'Degraded'
   return activeSources.value.length < selectedSources.value.length ? 'Partial' : 'Live'
+})
+const lastUpdateTooltip = computed(() => {
+  if (!lastSuccessfulAt.value) return 'Waiting for first successful catalog refresh'
+  const stamp = new Date(lastSuccessfulAt.value).toLocaleString()
+  return usingCachedFallback.value
+    ? `Showing fallback data; last clean refresh at ${stamp}`
+    : `Last catalog refresh at ${stamp}`
 })
 const sourceStatusLabel = computed(() => {
   const unavailable = selectedSources.value.filter(key => !activeSources.value.includes(key))
@@ -882,10 +1269,12 @@ const sourceStatusLabel = computed(() => {
   return activeSourceText.value
 })
 const emptyMessage = computed(() => {
-  if (!selectedSources.value.length) return 'Choose a source in Filters to resume.'
+  if (!selectedSources.value.length) return 'Choose a feed in Filters to resume.'
   if (loadingData.value) return 'Loading earthquake data…'
-  if (feedStatus.value === 'Offline') return 'Data unavailable. Retrying automatically.'
-  if (events.value.length) return 'No events match the magnitude filter.'
+  if (feedStatus.value === 'Offline' && !events.value.length) return 'Data unavailable. Retrying automatically.'
+  if (events.value.length && replayEnabled.value && !baseFilteredEvents.value.length) return 'No loaded events match your current filters.'
+  if (events.value.length && replayEnabled.value) return 'Timeline is before the first earthquake in this window.'
+  if (events.value.length) return 'No loaded events match your active filters.'
   if (selectedSources.value.every(key => key === 'jma')) return 'Waiting for the next JMA event.'
   return 'No matching events reported by available sources.'
 })
@@ -910,24 +1299,55 @@ function liveFocusMessage(eq) {
   return 'Fresh M5+ earthquake. Monitor updates and be prepared for aftershocks.'
 }
 
-function popupContentFor(eq) {
-  const safePlace = safeText(eq.place || 'Unknown location')
-  const safeSource = safeText(eq.source || 'Unknown')
-  const safeUrl = eq.url && /^https?:\/\//.test(eq.url) ? eq.url : null
-  return `
-    <div style="font-family:-apple-system,sans-serif;font-size:13px;min-width:200px;">
-      <div style="font-size:24px;font-weight:800;color:${magColor(eq.mag)};margin-bottom:4px;">M${formatMag(eq.mag)}</div>
-      <div style="font-weight:650;margin-bottom:8px;">${safePlace}</div>
-      <div style="color:#aaa;line-height:1.7;font-size:12px;">
-        <div>Time: <b>${formatEventTime(eq.time)}</b></div>
-        <div>Depth: <b>${eq.depth?.toFixed(1) || '?'} km</b></div>
-        <div>Source: <b>${safeSource}</b></div>
-        ${eq.mmi != null ? `<div>Max Intensity: <b style="color:${mmiColor(eq.mmi)};">MMI ${romanMmi(eq.mmi)}</b></div>` : ''}
-        ${eq.tsunami ? '<div style="color:#ff4444;font-weight:700;">Tsunami Alert</div>' : ''}
-      </div>
-      ${safeUrl ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" style="color:#4da6ff;display:inline-block;margin-top:8px;font-size:12px;">Source detail</a>` : ''}
-    </div>
-  `
+function formatDepth(depth, digits = 0) {
+  if (depth == null || depth === '') return '?'
+  const num = Number(depth)
+  if (!Number.isFinite(num)) return '?'
+  return `${num.toFixed(digits)} km`
+}
+
+function isSelectedEvent(eq) {
+  if (!selectedEvent.value || !eq) return false
+  return selectedEvent.value.id === eq.id || isSameEarthquake(selectedEvent.value, eq)
+}
+
+function resetAllFilters() {
+  magFilter.value = 0
+  depthFilter.value = 'all'
+  sourceMatchFilter.value = 'all'
+  searchQuery.value = ''
+  listLimit.value = LIST_PAGE_SIZE
+  nextTick().then(renderMarkers)
+}
+
+function enableAllSources() {
+  selectedSources.value = sourceOptions.map(s => s.key)
+  lastFetchTime = 0
+  suppressNextFreshAlerts = true
+  loadData()
+}
+
+function openMobileDrawer() {
+  mobileSidebarOpen.value = true
+  nextTick(() => drawerCloseBtn.value?.focus())
+}
+
+function closeMobileDrawer() {
+  mobileSidebarOpen.value = false
+  nextTick(() => mobileMenuBtn.value?.focus())
+}
+
+async function copyEventCoords(eq) {
+  if (!eq || eq.lat == null || eq.lng == null) return
+  const text = `${Number(eq.lat).toFixed(4)}, ${Number(eq.lng).toFixed(4)}`
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    // Clipboard unavailable in insecure contexts; still show brief feedback or fail silently.
+  }
+  copiedCoordsId.value = eq.id
+  if (copiedCoordsTimer) clearTimeout(copiedCoordsTimer)
+  copiedCoordsTimer = setTimeout(() => { copiedCoordsId.value = null }, 1800)
 }
 
 function formatEventTime(timestamp) {
@@ -944,7 +1364,9 @@ function formatFileStamp(date = new Date()) {
 }
 
 function checkMobile() {
+  const wasMobile = isMobile.value
   isMobile.value = window.innerWidth < 768
+  if (wasMobile && !isMobile.value) mobileSidebarOpen.value = false
 }
 
 function initMap() {
@@ -973,6 +1395,7 @@ function initMap() {
 
   L.control.zoom({ position: 'bottomright' }).addTo(map)
   markerLayer = L.layerGroup().addTo(map)
+  selectionLayer = L.layerGroup().addTo(map)
   effectLayer = L.layerGroup().addTo(map)
   mapRenderer = L.canvas({ padding: 0.5 })
 
@@ -989,6 +1412,43 @@ function initMap() {
   }
 }
 
+function renderSelectedRing() {
+  if (!selectionLayer || !map) return
+  selectionLayer.clearLayers()
+  const eq = visibleSelectedEvent.value
+  if (!eq || eq.lat == null || eq.lng == null) return
+  const zoomScale = markerZoomScale(map.getZoom())
+  const baseRadius = markerRadius(eq.mag, zoomScale)
+  const worldOffsets = visibleWorldOffsets()
+
+  for (const offset of worldOffsets) {
+    const wrappedLng = eq.lng + offset
+    if (!isLngNearView(wrappedLng)) continue
+
+    L.circleMarker([eq.lat, wrappedLng], {
+      radius: baseRadius + 9,
+      color: '#ffeb66',
+      weight: 2.5,
+      opacity: 0.95,
+      fillColor: '#ffeb66',
+      fillOpacity: 0.12,
+      dashArray: '5 4',
+      interactive: false,
+      renderer: mapRenderer,
+    }).addTo(selectionLayer)
+
+    L.circleMarker([eq.lat, wrappedLng], {
+      radius: baseRadius + 3.5,
+      color: '#ffffff',
+      weight: 2.2,
+      opacity: 0.95,
+      fill: false,
+      interactive: false,
+      renderer: mapRenderer,
+    }).addTo(selectionLayer)
+  }
+}
+
 function renderMarkers() {
   if (!markerLayer || !map) return
   markerLayer.clearLayers()
@@ -996,13 +1456,25 @@ function renderMarkers() {
   const zoomScale = markerZoomScale(zoom)
   const worldOffsets = visibleWorldOffsets()
 
-  for (const eq of filteredEvents.value) {
+  // Render smaller events first and selected / strong events on top so large
+  // quakes and the active selection are never hidden under dense M1 clusters.
+  const ordered = [...filteredEvents.value].sort((a, b) => {
+    const aSel = isSelectedEvent(a) ? 1 : 0
+    const bSel = isSelectedEvent(b) ? 1 : 0
+    if (aSel !== bSel) return aSel - bSel
+    return (a.mag ?? 0) - (b.mag ?? 0)
+  })
+
+  for (const eq of ordered) {
     if (eq.lat == null || eq.lng == null) continue
-    const radius = markerRadius(eq.mag, zoomScale)
-    const ringWeight = newIds.value.has(eq.id) ? 3.5 : markerStrokeWeight(eq)
-    const strokeColor = newIds.value.has(eq.id)
-      ? '#ffeb66'
-      : (showDepthRings.value ? depthColor(eq.depth) : markerNeutralStroke(eq.mag))
+    const selected = isSelectedEvent(eq)
+    const radius = markerRadius(eq.mag, zoomScale) + (selected ? 2 : 0)
+    const ringWeight = selected ? 2.8 : (newIds.value.has(eq.id) ? 3.5 : markerStrokeWeight(eq))
+    const strokeColor = selected
+      ? '#ffffff'
+      : newIds.value.has(eq.id)
+        ? '#ffeb66'
+        : (showDepthRings.value ? depthColor(eq.depth) : markerNeutralStroke(eq.mag))
 
     for (const offset of worldOffsets) {
       const wrappedLng = eq.lng + offset
@@ -1013,31 +1485,31 @@ function renderMarkers() {
         fillColor: magColor(eq.mag),
         color: strokeColor,
         weight: ringWeight,
-        opacity: 0.95,
-        fillOpacity: eq.mag >= 5 ? 0.82 : 0.72,
+        opacity: 0.96,
+        fillOpacity: selected ? 0.96 : (eq.mag >= 5 ? 0.85 : 0.75),
         className: newIds.value.has(eq.id) ? 'marker-new' : '',
         renderer: mapRenderer,
       })
 
-      circle.bindPopup(popupContentFor(eq), { maxWidth: 300 })
       circle.bindTooltip(`<b style="color:${magColor(eq.mag)}">M${formatMag(eq.mag)}</b> ${safeText(eq.place || 'Unknown location')}`, {
         direction: 'top',
         offset: [0, -radius - 4],
-        opacity: 0.9,
+        opacity: 0.94,
       })
       circle.on('click', () => {
         selectedEvent.value = eq
         if (isMobile.value) mobileSidebarOpen.value = false
       })
       circle.on('mouseover', function () {
-        this.setStyle({ fillOpacity: 0.95, weight: ringWeight + 1 })
+        this.setStyle({ fillOpacity: 0.96, weight: ringWeight + 1 })
       })
       circle.on('mouseout', function () {
-        this.setStyle({ fillOpacity: 0.78, weight: ringWeight })
+        this.setStyle({ fillOpacity: selected ? 0.96 : (eq.mag >= 5 ? 0.85 : 0.75), weight: ringWeight })
       })
       circle.addTo(markerLayer)
     }
   }
+  renderSelectedRing()
 }
 
 function markerZoomScale(zoom) {
@@ -1219,9 +1691,11 @@ function toggleTimeMode() {
 function toggleReplay() {
   replayEnabled.value = !replayEnabled.value
   if (replayEnabled.value) {
+    replayLockedBounds.value = computeReplayBounds(baseFilteredEvents.value)
     replayProgress.value = 0
   } else {
     stopReplayPlayback()
+    replayLockedBounds.value = null
     replayProgress.value = 100
   }
   nextTick().then(renderMarkers)
@@ -1232,15 +1706,11 @@ function setReplayProgress(value) {
   nextTick().then(renderMarkers)
 }
 
-function toggleReplayPlayback() {
-  if (!replayEnabled.value || !baseFilteredEvents.value.length) return
-  if (replayPlaying.value) {
-    stopReplayPlayback()
-    return
-  }
-  replayPlaying.value = true
+function startReplayInterval() {
+  if (replayTimer) clearInterval(replayTimer)
+  const tickMs = Math.max(55, Math.round(150 / replaySpeed.value))
   replayTimer = setInterval(() => {
-    const next = replayProgress.value + 1
+    const next = replayProgress.value + 0.5
     if (next >= 100) {
       replayProgress.value = 100
       stopReplayPlayback()
@@ -1248,7 +1718,31 @@ function toggleReplayPlayback() {
       replayProgress.value = next
     }
     nextTick().then(renderMarkers)
-  }, 550)
+  }, tickMs)
+}
+
+function toggleReplayPlayback() {
+  if (!replayEnabled.value || !baseFilteredEvents.value.length) return
+  if (replayPlaying.value) {
+    stopReplayPlayback()
+    return
+  }
+  if (replayProgress.value >= 100) replayProgress.value = 0
+  replayPlaying.value = true
+  startReplayInterval()
+}
+
+function cycleReplaySpeed() {
+  const idx = REPLAY_SPEEDS.indexOf(replaySpeed.value)
+  replaySpeed.value = REPLAY_SPEEDS[(idx + 1) % REPLAY_SPEEDS.length]
+  if (replayPlaying.value) startReplayInterval()
+}
+
+function stepReplay(direction) {
+  if (!replayEnabled.value || !baseFilteredEvents.value.length) return
+  stopReplayPlayback()
+  replayProgress.value = stepReplayTargetProgress(baseFilteredEvents.value, replayTime.value, direction, replayBounds.value)
+  nextTick().then(renderMarkers)
 }
 
 function stopReplayPlayback() {
@@ -1261,6 +1755,7 @@ function stopReplayPlayback() {
 
 function resetReplay() {
   stopReplayPlayback()
+  replayLockedBounds.value = computeReplayBounds(baseFilteredEvents.value)
   replayProgress.value = 0
   nextTick().then(renderMarkers)
 }
@@ -1540,15 +2035,26 @@ function isLngNearView(lng) {
 function focusEvent(eq, options = {}) {
   if (!map || eq.lat == null || eq.lng == null) return
   selectedEvent.value = eq
-  if (isMobile.value) mobileSidebarOpen.value = false
+  if (isMobile.value && mobileSidebarOpen.value) closeMobileDrawer()
   const mag = Number.isFinite(eq.mag) ? eq.mag : 3
-  const openPopup = () => L.popup({ maxWidth: 300 }).setLatLng([eq.lat, eq.lng]).setContent(popupContentFor(eq)).openOn(map)
-  if (options.popup !== false) map.once('moveend', () => nextTick().then(openPopup))
   const zoom = options.zoom ?? Math.max(6, 8 - mag * 0.4)
-  const duration = options.duration ?? 1
+  const duration = options.duration ?? 0.9
   map.flyTo([eq.lat, eq.lng], zoom, { duration })
-  if (options.popup !== false) setTimeout(openPopup, Math.round(duration * 1000) + 300)
 }
+
+watch(selectedEvent, (eq) => {
+  nextTick().then(() => {
+    renderMarkers()
+    if (!eq || !sidebarListRef.value) return
+    const card = sidebarListRef.value.querySelector(`[data-eq-id="${CSS.escape(String(eq.id))}"]`)
+    card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  })
+})
+
+watch([searchQuery, depthFilter, sourceMatchFilter, sortBy, magFilter], () => {
+  listLimit.value = LIST_PAGE_SIZE
+  nextTick().then(renderMarkers)
+})
 
 function renderEpicenterEffect(eq) {
   if (!effectLayer || eq?.lat == null || eq?.lng == null) return
@@ -1712,10 +2218,11 @@ function sourceCount(sourceLabel) {
 function sourceHealthText(key) {
   const label = (sourceOptions.find(item => item.key === key) || {}).label || key
   const state = sourceHealth.value[key]
-  if (state === 'error') return `${label}: last request failed`
-  if (state === 'stale') return `${label}: no data for over 3 minutes`
+  const lastOk = sourceLastOk.value[key] ? ` · last OK ${new Date(sourceLastOk.value[key]).toLocaleTimeString()}` : ''
+  if (state === 'error') return `${label}: last request failed${lastOk}`
+  if (state === 'stale') return `${label}: no data for over 3 minutes${lastOk}`
   if (state === 'empty') return `${label}: no events in this window`
-  if (state === 'ok') return `${label}: delivering events`
+  if (state === 'ok') return `${label}: delivering events${lastOk}`
   if (key === 'jma') return p2pConnected.value ? 'JMA: connected' : 'JMA: connecting'
   return `${label}: not checked yet`
 }
@@ -1817,6 +2324,18 @@ function clearLiveFocus() {
   }
 }
 
+function rebuildMergedEvents(feed = currentFeed.value) {
+  const activeJma = selectedSources.value.includes('jma')
+    ? jmaLiveEvents.filter(eq => matchesWindow(eq, feed))
+    : []
+  const combined = dedupeEvents([...catalogEventsRaw, ...activeJma])
+  const filtered = combined.filter(eq => matchesWindow(eq, feed))
+  events.value = filtered
+  selectedEvent.value = reconcileSelectedEvent(selectedEvent.value, filtered, {
+    preserveMissing: !suppressNextFreshAlerts,
+  })
+}
+
 async function loadData() {
   const now = Date.now()
   if (now - lastFetchTime < CATALOG_POLL_MS) return
@@ -1833,7 +2352,7 @@ async function loadData() {
     if (requestId !== loadRequestId) return
 
     // Commit health and data together, only for the most recent selection.
-    const { events: catalogEvents, health, time } = snapshot
+    const { events: catalogEvents, health, time, usedFallback } = snapshot
     sourceHealth.value = { ...sourceHealth.value, ...health }
     for (const key of Object.keys(health)) {
       if (health[key] === 'ok') sourceLastOk.value[key] = time
@@ -1841,10 +2360,11 @@ async function loadData() {
     markStaleSources()
     const catalogs = sourceKeys.filter(key => key !== 'jma')
     const allFailed = catalogs.length && catalogs.every(key => health[key] === 'error')
-    if (allFailed && !suppressNextFreshAlerts) return
+    usingCachedFallback.value = Boolean(usedFallback)
+
+    if (allFailed && !catalogEvents.length && !suppressNextFreshAlerts) return
 
     const seen = new Set()
-    const merged = []
     const fresh = []
 
     for (const eq of catalogEvents) {
@@ -1854,20 +2374,19 @@ async function loadData() {
         rememberId(eq.id, knownIds)
         fresh.push(eq)
       }
-      merged.push(eq)
     }
 
-    // JMA live events survive feed switches (they are not part of any
-    // catalog), but they must still respect the window's magnitude floor or a
-    // small JMA quake lingers in the M4.5+ window.
-    for (const eq of events.value) {
-      if (eq.source === 'JMA' && selectedSources.value.includes('jma') && !seen.has(eq.id)
-        && matchesWindow(eq, feed)) merged.push(eq)
-    }
+    catalogEventsRaw = catalogEvents
+    rebuildMergedEvents(feed)
 
-    events.value = merged
-    if (catalogs.length) lastUpdate.value = allFailed ? '—' : new Date(time).toLocaleTimeString()
-    else if (!merged.length) lastUpdate.value = '—'
+    if (!allFailed && catalogs.length) {
+      lastSuccessfulAt.value = time
+      lastUpdate.value = new Date(time).toLocaleTimeString()
+    } else if (lastSuccessfulAt.value) {
+      lastUpdate.value = new Date(lastSuccessfulAt.value).toLocaleTimeString()
+    } else if (!events.value.length) {
+      lastUpdate.value = '—'
+    }
 
     if (fresh.length > 0 && initialLoadDone && !suppressNextFreshAlerts) pushNewAlerts(fresh)
     suppressNextFreshAlerts = false
@@ -1890,24 +2409,32 @@ async function fetchCatalogEvents(feed, sourceKeys = selectedSources.value) {
   const cacheKey = `${feed}|${sourceKeys.filter(source => source !== 'jma').sort().join(',')}`
   const cached = feedCache.get(cacheKey)
   if (cached && Date.now() - cached.time < FEED_CACHE_MS) {
-    return { ...cached, events: cached.events.filter(eq => matchesWindow(eq, feed)) }
+    return { ...cached, usedFallback: false, events: cached.events.filter(eq => matchesWindow(eq, feed)) }
   }
 
   // Track each source individually so a source that fails (or returns an
   // empty table) is visible in the UI instead of silently reporting zero
-  // events while still being listed as active. Each source gets a couple of
-  // backed-off retries so a transient blip doesn't blank it for a full cycle.
+  // events while still being listed as active. On failure, degrade gracefully
+  // using that source's last cached snapshot within the active window.
   const health = { usgs: 'idle', emsc: 'idle', gfz: 'idle', geonet: 'idle' }
   const tasks = []
+  let usedFallback = false
+
   const addTask = (key, promiseFactory) => {
     tasks.push(withRetry(promiseFactory)
       .then(items => {
         health[key] = items.length > 0 ? 'ok' : 'empty'
+        sourceCache.set(`${feed}|${key}`, { time: Date.now(), events: items })
         return items
       })
       .catch(err => {
         health[key] = 'error'
         console.warn(`${key.toUpperCase()} source failed after retries:`, err)
+        const fallback = sourceCache.get(`${feed}|${key}`)
+        if (fallback?.events?.length) {
+          usedFallback = true
+          return fallback.events.filter(eq => matchesWindow(eq, feed))
+        }
         return []
       }))
   }
@@ -1941,7 +2468,7 @@ async function fetchCatalogEvents(feed, sourceKeys = selectedSources.value) {
   }
 
   const merged = dedupeEvents((await Promise.all(tasks)).flat())
-  const snapshot = { time: Date.now(), events: merged.filter(eq => matchesWindow(eq, feed)), health }
+  const snapshot = { time: Date.now(), events: merged.filter(eq => matchesWindow(eq, feed)), health, usedFallback }
   // Retry failed feeds next poll. Cache hits retain the original timestamp.
   if (!Object.values(health).includes('error')) feedCache.set(cacheKey, snapshot)
   return snapshot
@@ -2022,7 +2549,7 @@ function connectP2PQuake() {
           id,
           lat: hypocenter.latitude,
           lng: hypocenter.longitude,
-          depth: hypocenter.depth,
+          depth: hypocenter.depth != null && hypocenter.depth >= 0 ? hypocenter.depth : null,
           mag: hypocenter.magnitude ?? eq.magnitude,
           place: hypocenter.name || 'Japan region',
           time: eq.time ? new Date(eq.time).getTime() : Date.now(),
@@ -2038,9 +2565,11 @@ function connectP2PQuake() {
           foreignTsunami: eq.foreignTsunami || null,
         }
         if (event.lat == null || event.lng == null || !matchesWindow(event, currentFeed.value)) return
-        events.value.unshift(event)
+        jmaLiveEvents = [event, ...jmaLiveEvents].slice(0, 200)
+        rebuildMergedEvents(currentFeed.value)
         pushNewAlerts([event])
-        lastUpdate.value = new Date().toLocaleTimeString()
+        lastSuccessfulAt.value = Date.now()
+        lastUpdate.value = new Date(lastSuccessfulAt.value).toLocaleTimeString()
         nextTick().then(renderMarkers)
       } catch {
         // Ignore malformed real-time messages.
@@ -2066,6 +2595,7 @@ function connectP2PQuake() {
 function switchFeed(feed) {
   currentFeed.value = feed
   lastFetchTime = 0
+  replayLockedBounds.value = null
   suppressNextFreshAlerts = true
   newAlerts.value = []
   newIds.value = new Set()
@@ -2078,7 +2608,7 @@ function toggleSource(source) {
     selectedSources.value = enabled
       ? selectedSources.value.filter(item => item !== source)
       : [...selectedSources.value, source]
-    if (enabled) events.value = events.value.filter(eq => eq.source !== 'JMA')
+    rebuildMergedEvents(currentFeed.value)
     nextTick().then(renderMarkers)
     return
   }
@@ -2087,6 +2617,7 @@ function toggleSource(source) {
     ? selectedSources.value.filter(item => item !== source)
     : [...selectedSources.value, source]
   lastFetchTime = 0
+  replayLockedBounds.value = null
   suppressNextFreshAlerts = true
   newAlerts.value = []
   newIds.value = new Set()
@@ -2116,11 +2647,25 @@ function handleVisibilityChange() {
       clearInterval(pollTimer)
       pollTimer = null
     }
+    if (replayPlaying.value) stopReplayPlayback()
   } else {
     // Catch up immediately on return, then resume the normal cadence.
     if (!pollTimer) pollTimer = setInterval(loadData, CATALOG_POLL_MS)
     lastFetchTime = 0
     loadData()
+  }
+}
+
+function handleGlobalKeydown(event) {
+  if (event.key !== 'Escape') return
+  if (shakeMap.value.open) {
+    closeShakeMap()
+  } else if (isMobile.value && mobileSidebarOpen.value) {
+    closeMobileDrawer()
+  } else if (selectedEvent.value) {
+    selectedEvent.value = null
+  } else if (liveFocusEvent.value) {
+    clearLiveFocus()
   }
 }
 
@@ -2155,6 +2700,7 @@ onMounted(() => {
   pollTimer = setInterval(loadData, CATALOG_POLL_MS)
   window.addEventListener('resize', checkMobile)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  document.addEventListener('keydown', handleGlobalKeydown)
   if (isLocalPreviewHost()) {
     window.__GLOBAL_QUAKE_TEST__ = {
       triggerMajorAlert: triggerDemoMajorAlert,
@@ -2167,7 +2713,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (pollTimer) clearInterval(pollTimer)
+  stopReplayPlayback()
+  if (copiedCoordsTimer) clearTimeout(copiedCoordsTimer)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  document.removeEventListener('keydown', handleGlobalKeydown)
   if (resizeObserver) resizeObserver.disconnect()
   if (p2pReconnectTimer) clearTimeout(p2pReconnectTimer)
   if (p2pSocket) {
@@ -2188,15 +2737,45 @@ onBeforeUnmount(() => {
 <style>
 .app {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  color: #e0e0e0;
+  color: #e6ecf8;
+  color-scheme: dark;
   height: 100vh;
   height: 100dvh;
   display: flex;
   position: relative;
 }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .icon-btn {
   appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   -webkit-tap-highlight-color: transparent;
+}
+.ui-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+}
+.ui-icon-sm {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+}
+.ui-icon-xs {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
 }
 .stats-bar {
   position: absolute;
@@ -2205,21 +2784,23 @@ onBeforeUnmount(() => {
   right: 0;
   z-index: 1000;
   min-height: 46px;
-  padding: 8px 16px;
+  padding: 6px 14px;
   display: flex;
   align-items: center;
   gap: 10px;
-  background: rgba(15, 18, 29, 0.94);
+  background: rgba(13, 17, 29, 0.96);
   backdrop-filter: blur(10px);
-  border-bottom: 1px solid rgba(255,255,255,0.08);
+  border-bottom: 1px solid rgba(180, 200, 235, 0.14);
 }
 .stats-title {
-  font-size: 18px;
+  margin: 0;
+  font-size: 17px;
   font-weight: 760;
   display: flex;
   align-items: center;
   gap: 7px;
   white-space: nowrap;
+  color: #f4f7ff;
 }
 .brand-mark {
   width: 14px;
@@ -2233,82 +2814,102 @@ onBeforeUnmount(() => {
   gap: 6px;
   align-items: center;
   flex: 1;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
 }
 .stat-badge {
-  min-height: 22px;
+  min-height: 24px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  padding: 3px 9px;
   border-radius: 6px;
-  background: rgba(255,255,255,0.075);
-  color: #d1d7e6;
+  background: rgba(255,255,255,0.08);
+  border: 1px solid rgba(180, 200, 235, 0.1);
+  color: #dde5f5;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .stat-label {
-  color: #7e879d;
+  color: #a4b3cc;
   font-size: 10px;
   font-weight: 650;
   text-transform: uppercase;
+  letter-spacing: 0.02em;
 }
-.stat-badge.stat-m5 { color: #ffaa00; background: rgba(255,170,0,0.1); }
-.stat-badge.stat-m7 { color: #ff4444; background: rgba(255,68,68,0.1); }
-.stat-badge.stat-jma { color: #9aa4b6; }
-.stat-badge.stat-jma.live { color: #8fe7ff; background: rgba(55,212,216,0.1); }
-.stat-badge.stat-time { color: #888; }
+.stat-badge.stat-m5 { color: #ffbd4a; background: rgba(255,170,0,0.14); border-color: rgba(255,170,0,0.22); }
+.stat-badge.stat-m7 { color: #ff7a7a; background: rgba(255,68,68,0.14); border-color: rgba(255,68,68,0.25); }
+.stat-badge.stat-jma { color: #b7c2d6; }
+.stat-badge.stat-jma.live { color: #8fe7ff; background: rgba(55,212,216,0.12); border-color: rgba(55,212,216,0.24); }
+.stat-badge.stat-time { color: #b7c2d6; }
 .stat-live { font-weight: 750; }
+.stat-live.partial { color: #ffd28e; }
+.stat-live.partial .live-dot { background: #ffb54e; }
+.stat-live.offline { color: #ff9d9d; border-color: rgba(255, 90, 90, 0.35); }
+.stat-live.offline .live-dot { background: #ff5a5a; }
 .live-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #8f8f8f;
+  background: #9aa4b6;
 }
 .stat-live.live .live-dot {
   background: #62ff73;
   box-shadow: 0 0 10px rgba(98,255,115,0.65);
 }
+.back-link {
+  margin-left: auto;
+  color: #aad5ff;
+  font-size: 13px;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+  padding: 6px 2px;
+}
+.back-link:hover { text-decoration: underline; }
 .hamburger {
   display: none;
   position: relative;
-  width: 32px;
-  height: 32px;
-  border: 1px solid rgba(255,255,255,0.12);
-  border-radius: 6px;
-  background: rgba(255,255,255,0.07);
-  color: #e8eefc;
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgba(180,200,235,0.22);
+  border-radius: 7px;
+  background: rgba(255,255,255,0.08);
+  color: #eef3ff;
   cursor: pointer;
 }
 .hamburger-badge {
   position: absolute;
-  top: -4px;
-  right: -6px;
-  min-width: 18px;
-  height: 18px;
-  border-radius: 9px;
+  top: 2px;
+  right: 2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #ff6600;
-  color: #fff;
+  color: #0b1220;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 800;
+  line-height: 1;
 }
 .reset-btn {
   position: absolute;
   right: 10px;
   bottom: 80px;
   z-index: 1001;
-  width: 32px;
-  height: 32px;
-  border-radius: 6px;
-  border: 1px solid rgba(255,255,255,0.1);
-  background: rgba(18,22,34,0.9);
-  color: #d5dced;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  border: 1px solid rgba(180,200,235,0.22);
+  background: rgba(15,19,32,0.94);
+  color: #e2e8f7;
   cursor: pointer;
 }
+.reset-btn:hover { background: rgba(28,36,58,0.96); }
 .offline-bar {
   position: absolute;
   top: 50px;
@@ -2468,82 +3069,224 @@ onBeforeUnmount(() => {
   left: 0;
   bottom: 0;
   z-index: 999;
-  width: 320px;
+  width: 324px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: rgba(15,18,31,0.95);
+  background: rgba(13, 17, 30, 0.96);
   backdrop-filter: blur(12px);
-  border-right: 1px solid rgba(255,255,255,0.08);
-  transition: transform 0.3s ease, width 0.3s ease, opacity 0.2s ease;
+  border-right: 1px solid rgba(180,200,235,0.14);
+  transition: transform 0.28s ease, width 0.28s ease, opacity 0.2s ease;
 }
 .sidebar.collapsed { width: 42px; }
 .sidebar-header {
-  min-height: 54px;
+  min-height: 52px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 9px 10px 9px 12px;
-  border-bottom: 1px solid rgba(255,255,255,0.06);
+  border-bottom: 1px solid rgba(180,200,235,0.1);
 }
-.sidebar-header h3 {
+.sidebar-header h2 {
   margin: 0;
   font-size: 14px;
-  font-weight: 720;
+  font-weight: 740;
+  color: #f1f5ff;
   white-space: nowrap;
 }
 .sidebar-header p {
   margin: 3px 0 0;
-  color: #7f879b;
+  color: #a4b3cc;
   font-size: 11px;
+  line-height: 1.3;
 }
 .sidebar.collapsed .sidebar-header {
   justify-content: center;
   padding: 8px 0;
 }
-.sidebar.collapsed .sidebar-header h3,
+.sidebar.collapsed .sidebar-header h2,
 .sidebar.collapsed .sidebar-header p {
   display: none;
 }
 .toggle-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  border: 1px solid rgba(255,255,255,0.1);
-  background: rgba(255,255,255,0.06);
-  color: #cbd3e3;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 7px;
+  border: 1px solid rgba(180,200,235,0.2);
+  background: rgba(255,255,255,0.07);
+  color: #dde5f5;
   cursor: pointer;
-  font-size: 22px;
-  line-height: 1;
+}
+.toggle-btn:hover { background: rgba(255,255,255,0.13); }
+.sidebar-toolbar {
+  padding: 8px 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  border-bottom: 1px solid rgba(180,200,235,0.1);
+}
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.search-icon {
+  position: absolute;
+  left: 9px;
+  width: 14px;
+  height: 14px;
+  color: #97a6c1;
+  pointer-events: none;
+}
+.search-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 30px 6px 30px;
+  border-radius: 7px;
+  border: 1px solid rgba(180,200,235,0.22);
+  background: rgba(255,255,255,0.06);
+  color: #edf2ff;
+  font-size: 12.5px;
+}
+.search-input::placeholder {
+  color: #93a2bd;
+}
+.search-clear {
+  position: absolute;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #a9b7d0;
+  cursor: pointer;
+}
+.search-clear:hover { color: #fff; background: rgba(255,255,255,0.1); }
+.toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(180,200,235,0.18);
+  background: rgba(255,255,255,0.06);
+  color: #cfd9ec;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.toolbar-btn:hover { background: rgba(255,255,255,0.11); }
+.toolbar-btn.active {
+  color: #8fd3ff;
+  border-color: rgba(77,166,255,0.45);
+  background: rgba(77,166,255,0.16);
+}
+.filter-count-pill {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #4da6ff;
+  color: #091322;
+  font-size: 10px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sort-group {
+  margin-left: auto;
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid rgba(180,200,235,0.18);
+  background: rgba(255,255,255,0.04);
+}
+.sort-btn {
+  min-height: 26px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #a5b4ce;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sort-btn.active {
+  background: rgba(77,166,255,0.22);
+  color: #e6f3ff;
 }
 .sidebar-filters {
-  padding: 8px 10px;
-  border-bottom: 1px solid rgba(255,255,255,0.06);
+  padding: 9px 10px 14px;
+  max-height: 55dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(140, 175, 230, 0.35) transparent;
+  border-bottom: 1px solid rgba(180,200,235,0.16);
+  box-shadow: inset 0 -10px 12px -10px rgba(0, 0, 0, 0.55);
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
+}
+.sidebar-filters::-webkit-scrollbar {
+  width: 5px;
+}
+.sidebar-filters::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(140, 175, 230, 0.35);
 }
 .filter-field { min-width: 0; }
 .source-field,
 .layer-field,
-.export-field,
 .quick-field { grid-column: 1 / -1; }
 .select-label {
   display: block;
-  margin-bottom: 5px;
-  color: #7f879b;
+  margin-bottom: 4px;
+  color: #a4b3cc;
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
+.select-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.select-label-row .select-label { margin-bottom: 0; }
 .filter-select {
+  box-sizing: border-box;
   width: 100%;
-  padding: 7px 9px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 22px 5px 8px;
   border-radius: 6px;
-  border: 1px solid rgba(255,255,255,0.1);
-  background: rgba(255,255,255,0.07);
-  color: #d6dbea;
+  border: 1px solid rgba(180,200,235,0.22);
+  background: #171e32;
+  color: #e5ecfa;
   font-size: 12px;
+  text-overflow: ellipsis;
 }
 .source-toggles {
   display: flex;
@@ -2554,47 +3297,57 @@ onBeforeUnmount(() => {
 .quick-action {
   min-height: 30px;
   border-radius: 6px;
-  border: 1px solid rgba(255,255,255,0.1);
+  border: 1px solid rgba(180,200,235,0.2);
   background: rgba(255,255,255,0.06);
-  color: #d7dfef;
+  color: #e0e7f6;
   font-size: 12px;
   cursor: pointer;
 }
 .source-toggle {
-  min-height: 26px;
-  color: #9fa8ba;
+  min-height: 28px;
+  color: #b7c3d9;
   font-size: 11px;
   padding: 4px 8px;
+  text-align: left;
 }
 .source-toggle.active {
-  color: #77bdff;
-  border-color: rgba(77,166,255,0.35);
-  background: rgba(77,166,255,0.13);
+  color: #93ccff;
+  border-color: rgba(77,166,255,0.45);
+  background: rgba(77,166,255,0.16);
 }
 /* Source health: a source that is broken but still listed used to be
    indistinguishable from one that simply had no events in the window. */
 .source-toggle.source-error {
-  color: #ff9d9d;
-  border-color: rgba(255,90,90,0.45);
-  background: rgba(255,60,60,0.12);
-
+  color: #ffaaaa;
+  border-color: rgba(255,95,95,0.55);
+  background: rgba(255,60,60,0.14);
 }
-.source-toggle.source-empty {
-  color: #ffcf87;
-  border-color: rgba(255,180,60,0.35);
+.source-toggle.source-empty,
+.source-toggle.source-stale {
+  color: #ffd591;
+  border-color: rgba(255,180,60,0.45);
+}
+.option-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
 }
 .layer-toggle {
   width: 100%;
-  min-height: 32px;
+  min-height: 30px;
+  padding: 0 8px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   border-radius: 6px;
-  border: 1px solid rgba(255,255,255,0.1);
-  background: rgba(255,255,255,0.06);
-  color: #cbd3e3;
-  font-size: 12px;
+  border: 1px solid rgba(180,200,235,0.18);
+  background: rgba(255,255,255,0.05);
+  color: #d4def0;
+  font-size: 11.5px;
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .layer-status {
   margin-left: auto;
@@ -2871,53 +3624,172 @@ onBeforeUnmount(() => {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
-.replay-box {
+.replay-hud {
+  position: absolute;
+  top: 56px;
+  left: 56px;
+  width: min(500px, calc(100vw - 110px));
+  z-index: 1001;
   display: grid;
-  gap: 7px;
-  padding: 7px;
-  border-radius: 7px;
-  border: 1px solid rgba(255,255,255,0.08);
-  background: rgba(255,255,255,0.035);
-}
-.replay-box.active {
-  border-color: rgba(77,166,255,0.24);
-  background: rgba(77,166,255,0.07);
-}
-.replay-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 72px;
   gap: 6px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(77, 166, 255, 0.36);
+  background: rgba(13, 18, 32, 0.96);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  transition: left 0.28s ease, top 0.2s ease;
 }
-.replay-main {
-  min-width: 0;
+.replay-hud.shifted {
+  left: 336px;
+  width: min(500px, calc(100vw - 384px));
 }
-.replay-play {
-  min-height: 32px;
+.replay-hud.below-alert {
+  top: 88px;
+}
+.replay-hud-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.replay-hud-controls,
+.replay-hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.replay-ctrl-btn {
+  min-height: 28px;
+  min-width: 30px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 6px;
+  border: 1px solid rgba(180,200,235,0.22);
+  background: rgba(255,255,255,0.07);
+  color: #e2eaf8;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.replay-ctrl-btn.primary {
+  background: rgba(77,166,255,0.22);
+  border-color: rgba(77,166,255,0.5);
+  color: #b8dcff;
+}
+.replay-ctrl-btn.speed {
+  font-variant-numeric: tabular-nums;
+  min-width: 36px;
+}
+.replay-ctrl-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.replay-count {
+  color: #a9b9d4;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.replay-close {
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgba(180,200,235,0.18);
+  border-radius: 6px;
+  background: rgba(255,255,255,0.06);
+  color: #cbd5e8;
+  cursor: pointer;
+}
+.replay-slider-row {
+  display: flex;
+  align-items: center;
 }
 .replay-slider {
-  width: 100%;
-  accent-color: #4da6ff;
+  --slider-track-size: 6px;
+  --slider-thumb-size: 16px;
+  --slider-track-color: rgba(180, 200, 235, 0.22);
+  --slider-fill-color: #4da6ff;
+  --slider-thumb-color: #9ee0ff;
+  --slider-progress: 0%;
+  appearance: none;
+  inline-size: 100%;
+  block-size: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.replay-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+.replay-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 2px solid #0b1220;
+  border-radius: 50%;
+  background: var(--slider-thumb-color);
+  box-shadow: 0 0 8px rgba(77,166,255,0.65);
+}
+.replay-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: var(--slider-track-color);
+}
+.replay-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: 999px;
+  background: var(--slider-fill-color);
+}
+.replay-slider::-moz-range-thumb {
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  border: 2px solid #0b1220;
+  border-radius: 50%;
+  background: var(--slider-thumb-color);
 }
 .replay-slider:disabled {
   opacity: 0.45;
+  cursor: default;
 }
-.replay-meta {
+.replay-hud-times {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  color: #8f98aa;
-  font-size: 10px;
+  color: #9aa9c4;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.replay-current-time {
+  color: #e4eeff;
+  font-size: 11px;
+  font-weight: 700;
 }
 .mini-link {
   border: 0;
   background: transparent;
-  color: #77bdff;
-  font-size: 10px;
+  color: #8cc6ff;
+  font-size: 11px;
+  font-weight: 600;
   cursor: pointer;
+  padding: 2px 4px;
 }
 .mini-link:disabled {
-  color: #596172;
+  color: #6f7c93;
   cursor: default;
 }
 .quick-actions {
@@ -2925,77 +3797,59 @@ onBeforeUnmount(() => {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.quick-actions.four-up {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
 .quick-action:disabled {
   opacity: 0.45;
   cursor: default;
 }
 .sidebar-list {
   flex: 1;
-  min-height: 200px;   /* the list is the primary content — never squeeze it away */
+  min-height: 180px;   /* the list is the primary content — never squeeze it away */
   overflow-y: auto;
-  padding: 4px;
+  padding: 6px;
   -webkit-overflow-scrolling: touch;
 }
-.filters-toggle-row {
-  padding: 0 4px;
-  border-bottom: 1px solid rgba(255,255,255,0.06);
-}
-.filters-toggle {
-  width: 100%;
+.filters-toggle-arrow { font-size: 10px; color: #77bdff; }
+.list-limit-note {
+  margin: 2px 2px 8px;
+  padding: 7px 9px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  min-height: 38px;
-  padding: 0 8px;
-  border: 0;
-  background: transparent;
-  color: #9fb4cf;
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-}
-.filters-toggle:hover { color: #cdd9ea; }
-.filters-toggle-arrow { font-size: 10px; color: #77bdff; }
-.filters-toggle-hint {
-  margin-left: auto;
-  font-size: 10px;
-  color: #6f7d90;
-  font-weight: 500;
-}
-.list-limit-note {
-  margin: 4px 4px 8px;
-  padding: 8px 9px;
   border-radius: 7px;
-  background: rgba(77,166,255,0.08);
-  border: 1px solid rgba(77,166,255,0.16);
-  color: #9fb4cf;
+  background: rgba(77,166,255,0.09);
+  border: 1px solid rgba(77,166,255,0.22);
+  color: #b4c8e4;
   font-size: 11px;
   line-height: 1.35;
 }
 .load-more {
   width: 100%;
   margin: 6px 0 4px;
-  min-height: 34px;
+  min-height: 36px;
   border-radius: 7px;
-  border: 1px solid rgba(77,166,255,0.28);
-  background: rgba(77,166,255,0.1);
-  color: #8fc4ff;
+  border: 1px solid rgba(77,166,255,0.32);
+  background: rgba(77,166,255,0.12);
+  color: #9fd0ff;
   font-size: 12px;
   font-weight: 650;
   cursor: pointer;
 }
 .load-more:hover {
-  background: rgba(77,166,255,0.17);
-  border-color: rgba(77,166,255,0.45);
+  background: rgba(77,166,255,0.2);
+  border-color: rgba(77,166,255,0.5);
 }
 .load-more-remaining {
-  color: #7c8a9e;
+  color: #9bb0cb;
   font-weight: 500;
 }
 .load-more.subtle {
-  border-color: rgba(255,255,255,0.1);
+  border-color: rgba(180,200,235,0.16);
   background: rgba(255,255,255,0.05);
-  color: #9fa8ba;
+  color: #b7c3d9;
   font-weight: 500;
 }
 .event-card {
@@ -3003,33 +3857,39 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
   padding: 8px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: inherit;
   cursor: pointer;
   text-align: left;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 .event-card:hover {
-  background: rgba(255,255,255,0.06);
-  border-color: rgba(255,255,255,0.1);
+  background: rgba(255,255,255,0.07);
+  border-color: rgba(180,200,235,0.18);
 }
-.event-card.significant { border-left: 3px solid #ff8800; padding-left: 5px; }
-.event-card.major { border-left: 3px solid #ff2222; padding-left: 5px; }
+.event-card.selected {
+  background: rgba(77, 166, 255, 0.16);
+  border-color: rgba(119, 189, 255, 0.6);
+  box-shadow: inset 0 0 0 1px rgba(119, 189, 255, 0.25);
+}
+.event-card.significant { border-left: 3px solid #ff8800; padding-left: 6px; }
+.event-card.major { border-left: 3px solid #ff2222; padding-left: 6px; }
 .mag-badge {
-  min-width: 40px;
-  height: 40px;
+  min-width: 42px;
+  height: 42px;
   border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 800;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.4);
+  font-size: 14.5px;
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+  box-shadow: inset 0 -2px 0 rgba(0,0,0,0.18);
 }
 .event-info {
   flex: 1;
@@ -3037,16 +3897,35 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
 }
-.event-place {
+.event-place-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
+}
+.event-place-text {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 560;
+  line-height: 1.3;
+  color: #edf2ff;
+  overflow-wrap: break-word;
+}
+.meta-depth {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.depth-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
 }
 /* Cross-verification badge: dedupeEvents already merges a single physical
    earthquake reported by several independent catalogs into one event with a
@@ -3058,7 +3937,7 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 .event-source.multi {
-  color: #7fd6a0;
+  color: #84e0a8;
   font-weight: 650;
 }
 .confirm-badge {
@@ -3069,7 +3948,7 @@ onBeforeUnmount(() => {
   padding: 0 4px;
   border-radius: 3px;
   background: rgba(80,220,140,0.18);
-  color: #7fe0a4;
+  color: #8be8b0;
   font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.02em;
@@ -3084,29 +3963,55 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
   padding: 1px 5px;
   border-radius: 3px;
-  background: rgba(120,180,255,0.16);
-  color: #9cc8ff;
+  background: rgba(120,180,255,0.18);
+  color: #a8d0ff;
   font-size: 9.5px;
-  font-weight: 700;
+  font-weight: 750;
   white-space: nowrap;
 }
 .event-flag.danger {
-  background: rgba(255,90,90,0.18);
-  color: #ff9d9d;
+  background: rgba(255,90,90,0.22);
+  color: #ffaaaa;
 }
 .event-meta {
   display: flex;
-  gap: 6px;
+  gap: 7px;
   flex-wrap: wrap;
-  color: #888;
-  font-size: 10px;
+  color: #a4b3cc;
+  font-size: 11px;
 }
-.event-mmi { font-weight: 600; }
+.event-mmi { font-weight: 650; }
 .empty-state {
-  padding: 40px 20px;
-  color: #666;
-  font-size: 14px;
+  padding: 36px 16px;
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  color: #b4c2d9;
   text-align: center;
+}
+.empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #eef3ff;
+}
+.empty-desc {
+  margin: 0;
+  font-size: 12px;
+  color: #a4b3cc;
+  line-height: 1.45;
+}
+.empty-reset-btn {
+  margin-top: 4px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(77,166,255,0.45);
+  background: rgba(77,166,255,0.16);
+  color: #b0d9ff;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
 }
 .map-container {
   flex: 1;
@@ -3119,18 +4024,102 @@ onBeforeUnmount(() => {
 }
 .detail-panel {
   position: absolute;
-  bottom: 30px;
-  left: 60px;
+  bottom: 24px;
+  left: 56px;
   z-index: 1000;
-  max-width: 320px;
-  padding: 16px;
-  border-radius: 8px;
-  border: 1px solid rgba(255,255,255,0.1);
-  background: rgba(15,18,31,0.95);
+  width: min(352px, calc(100vw - 72px));
+  max-height: calc(100dvh - 130px);
+  overflow-y: auto;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(180,200,235,0.2);
+  background: rgba(13, 17, 30, 0.96);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.52);
   backdrop-filter: blur(14px);
-  transition: left 0.3s ease;
+  transition: left 0.28s ease;
 }
-.detail-panel.shifted { left: 340px; }
+.detail-panel.shifted { left: 338px; }
+.detail-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-right: 34px;
+  margin-bottom: 8px;
+}
+.detail-mag-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 10px;
+  border-radius: 6px;
+  font-size: 17px;
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+}
+.detail-depth-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: rgba(255,255,255,0.08);
+  border: 1px solid rgba(180,200,235,0.14);
+  color: #d6e0f3;
+  font-size: 11px;
+  font-weight: 600;
+}
+.detail-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 750;
+  text-transform: uppercase;
+}
+.detail-alert-pill.danger {
+  background: rgba(255, 80, 80, 0.22);
+  border: 1px solid rgba(255, 95, 95, 0.45);
+  color: #ffb2b2;
+}
+.detail-alert-pill.warn,
+.detail-alert-pill.pager-yellow {
+  background: rgba(255, 200, 40, 0.18);
+  color: #ffe28a;
+}
+.detail-alert-pill.pager-orange {
+  background: rgba(255, 130, 30, 0.22);
+  color: #ffc28a;
+}
+.detail-alert-pill.pager-red {
+  background: rgba(255, 70, 70, 0.24);
+  color: #ffaaaa;
+}
+.detail-alert-pill.pager-green {
+  background: rgba(80, 210, 130, 0.16);
+  color: #8be8b0;
+}
+.detail-coords-val {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.copy-coords-btn {
+  min-height: 22px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid rgba(180,200,235,0.24);
+  background: rgba(255,255,255,0.08);
+  color: #a9d2ff;
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.copy-coords-btn:hover { background: rgba(77,166,255,0.2); }
 .shakemap-panel {
   position: absolute;
   right: 18px;
@@ -3320,23 +4309,22 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 8px;
   right: 10px;
-  width: 26px;
-  height: 26px;
-  border: 0;
+  width: 32px;
+  height: 32px;
+  border: 1px solid rgba(180,200,235,0.14);
   border-radius: 6px;
-  background: transparent;
-  color: #888;
+  background: rgba(255,255,255,0.05);
+  color: #c7d2e6;
   cursor: pointer;
 }
-.detail-mag {
-  margin-bottom: 2px;
-  font-size: 36px;
-  font-weight: 800;
-}
+.detail-close:hover { background: rgba(255,255,255,0.12); }
 .detail-place {
-  margin-bottom: 12px;
-  font-size: 14px;
-  font-weight: 600;
+  margin: 0 0 11px;
+  font-size: 15px;
+  font-weight: 680;
+  line-height: 1.35;
+  color: #f3f7ff;
+  overflow-wrap: break-word;
 }
 .detail-grid {
   display: flex;
@@ -3347,67 +4335,79 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
 }
 .detail-action-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  margin-top: 8px;
+  margin-top: 11px;
 }
 .detail-action {
-  min-height: 30px;
+  flex: 1 1 92px;
+  min-height: 32px;
+  padding: 0 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: 6px;
-  border: 1px solid rgba(77,166,255,0.25);
-  background: rgba(77,166,255,0.1);
-  color: #9fd0ff;
+  border: 1px solid rgba(77,166,255,0.34);
+  background: rgba(77,166,255,0.12);
+  color: #aad6ff;
   font-size: 12px;
+  font-weight: 600;
   text-decoration: none;
   cursor: pointer;
 }
+.detail-action:hover { background: rgba(77,166,255,0.22); }
 .detail-label {
-  color: #888;
+  color: #a4b3cc;
   font-size: 11px;
+  flex: 0 0 auto;
 }
 .detail-value {
+  color: #edf2ff;
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 550;
   text-align: right;
+  font-variant-numeric: tabular-nums;
 }
-.danger { color: #ff4444; }
+.nowrap { white-space: nowrap; }
+.danger { color: #ff6b6b; }
 .legend-panel {
   position: absolute;
   right: 58px;
   bottom: 30px;
   z-index: 1000;
   display: flex;
-  gap: 16px;
+  gap: 14px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid rgba(255,255,255,0.08);
-  background: rgba(15,18,31,0.9);
+  border: 1px solid rgba(180,200,235,0.16);
+  background: rgba(13,17,30,0.93);
   backdrop-filter: blur(10px);
   font-size: 11px;
 }
 .legend-section {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .legend-title {
-  margin-bottom: 4px;
-  color: #ccc;
+  margin-bottom: 3px;
+  color: #e4ebf8;
   font-size: 11px;
   font-weight: 700;
+}
+.legend-grid {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 3px 10px;
 }
 .legend-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 2px 0;
 }
 .legend-dot {
   width: 10px;
@@ -3420,8 +4420,9 @@ onBeforeUnmount(() => {
   border: 2px solid currentColor;
 }
 .legend-label {
-  color: #999;
-  font-size: 10px;
+  color: #b4c2d9;
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 .leaflet-marker-pane .marker-new {
   animation: markerGlow 1.5s ease-in-out infinite;
@@ -3502,80 +4503,88 @@ onBeforeUnmount(() => {
   margin-bottom: 126px !important;
 }
 .leaflet-control-attribution {
-  background: rgba(22,22,42,0.7) !important;
-  color: #666 !important;
+  background: rgba(13,17,30,0.88) !important;
+  color: #a4b3cc !important;
   font-size: 10px !important;
 }
-.leaflet-control-attribution a { color: #888 !important; }
+.leaflet-control-attribution a { color: #9ecbff !important; }
 .leaflet-tooltip {
-  background: rgba(22,22,42,0.9) !important;
-  color: #e0e0e0 !important;
-  border: 1px solid rgba(255,255,255,0.1) !important;
+  background: rgba(15,20,34,0.95) !important;
+  color: #eef3ff !important;
+  border: 1px solid rgba(180,200,235,0.22) !important;
   border-radius: 6px !important;
   font-size: 12px !important;
   padding: 4px 8px !important;
 }
 .sidebar-backdrop {
   display: none;
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 998;
-  background: rgba(0,0,0,0.5);
+  z-index: 1001;
+  background: rgba(5, 8, 16, 0.72);
+  backdrop-filter: blur(3px);
 }
 
 @media (max-width: 767px) {
   .stats-bar {
     min-height: 50px;
-    padding: 6px 7px;
-    gap: 5px;
+    padding: 5px 8px;
+    gap: 6px;
     flex-wrap: nowrap;
   }
   .hamburger {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
   }
   .stats-title {
     font-size: 14px;
     gap: 5px;
   }
   .brand-mark {
-    width: 13px;
-    height: 13px;
+    width: 12px;
+    height: 12px;
   }
   .stats-info {
-    flex: 0 1 auto;
+    flex: 1;
     overflow: hidden;
     gap: 4px;
   }
   .stat-badge {
-    min-height: 20px;
+    min-height: 22px;
     padding: 2px 6px;
     border-radius: 5px;
     font-size: 11px;
   }
   .stat-label { display: none; }
-  .stat-count .stat-label,
-  .stat-m5 .stat-label,
-  .stat-m7 .stat-label {
+  .stat-count .stat-label {
     display: inline;
     font-size: 9px;
   }
+  .stat-badge.stat-m5,
+  .stat-badge.stat-m7,
   .stat-badge.stat-window,
   .stat-badge.stat-time,
-  .stat-badge.stat-source {
+  .stat-badge.stat-source,
+  .stat-badge.stat-jma {
     display: none;
+  }
+  .back-link {
+    font-size: 12px;
+    padding: 10px 2px;
   }
   .sidebar {
     top: 0;
     bottom: 0;
-    width: min(92vw, 360px);
+    width: min(86vw, 340px);
     z-index: 1002;
     transform: translateX(-100%);
     border-radius: 0 12px 12px 0;
-    box-shadow: 4px 0 24px rgba(0,0,0,0.5);
+    background: rgba(13, 17, 30, 0.985);
+    box-shadow: 4px 0 28px rgba(0,0,0,0.65);
   }
   .sidebar.mobile-open {
     transform: translateX(0);
@@ -3589,45 +4598,49 @@ onBeforeUnmount(() => {
   .sidebar.collapsed { width: 0; }
   .sidebar-backdrop {
     display: block;
-    left: min(92vw, 360px);
+    inset: 0;
     z-index: 1001;
   }
   .sidebar-header {
     min-height: 58px;
     padding: 10px 10px 10px 12px;
   }
-  .filters-toggle { min-height: 42px; }
+  .sidebar-toolbar { padding: 8px 10px; }
+  .search-input { min-height: 40px; font-size: 13px; }
+  .toolbar-btn, .sort-btn { min-height: 36px; }
   .sidebar-filters {
-    max-height: 52dvh;
+    max-height: 46dvh;
     overflow-y: auto;
     overscroll-behavior: contain;
-  }
-  .toggle-btn {
-    width: 34px;
-    height: 34px;
-  }
-  .sidebar-filters {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     padding: 10px;
     gap: 10px;
+  }
+  .toggle-btn {
+    width: 44px;
+    height: 44px;
   }
   .filter-select {
     min-height: 40px;
     font-size: 13px;
   }
   .source-toggles {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-
   .source-toggle {
-    flex: 0 0 auto;
-    min-height: 34px;
-    padding: 6px 9px;
-    font-size: 12px;
+    min-height: 44px;
+    padding: 4px 6px;
+    font-size: 11px;
+    text-align: center;
+  }
+  .layer-toggle {
+    min-height: 38px;
+    font-size: 11.5px;
   }
   .quick-action {
-    min-height: 38px;
-    font-size: 13px;
+    min-height: 40px;
+    font-size: 12px;
   }
   .event-card {
     min-height: 58px;
@@ -3637,6 +4650,21 @@ onBeforeUnmount(() => {
     min-width: 42px;
     height: 42px;
   }
+  .replay-hud {
+    top: 56px;
+    left: 8px;
+    right: 68px;
+    width: auto;
+    padding: 8px 10px;
+  }
+  .replay-hud.shifted {
+    left: 8px;
+    width: auto;
+  }
+  .replay-hud.below-alert { top: 88px; }
+  .replay-ctrl-btn { min-height: 36px; min-width: 36px; }
+  .replay-close { width: 36px; height: 36px; }
+  .replay-slider { block-size: 38px; }
   .strong-motion-panel.mobile {
     top: 56px;
     right: 8px;
@@ -3646,19 +4674,10 @@ onBeforeUnmount(() => {
     min-height: 34px;
     padding: 6px 7px;
   }
-  .strong-motion-title {
-    font-size: 10px;
-  }
-  .strong-motion-time {
-    font-size: 9px;
-  }
-  .strong-motion-close {
-    width: 26px;
-    height: 26px;
-  }
-  .strong-motion-frame {
-    min-height: 108px;
-  }
+  .strong-motion-title { font-size: 10px; }
+  .strong-motion-time { font-size: 9px; }
+  .strong-motion-close { width: 36px; height: 36px; }
+  .strong-motion-frame { min-height: 108px; }
   .alert-bar {
     top: 50px;
     left: 0;
@@ -3669,15 +4688,40 @@ onBeforeUnmount(() => {
   .alert-bar.shifted { left: 0; }
   .alert-item { font-size: 11px; }
   .detail-panel {
-    left: 10px;
-    right: 10px;
-    bottom: max(10px, env(safe-area-inset-bottom));
+    left: 8px;
+    right: 8px;
+    bottom: max(22px, calc(env(safe-area-inset-bottom) + 18px));
+    z-index: 1002;
+    width: auto;
     max-width: none;
-    max-height: 44dvh;
+    max-height: 46dvh;
     overflow: auto;
-    border-radius: 10px 10px 4px 4px;
+    border-radius: 10px;
   }
-  .detail-panel.shifted { left: 10px; }
+  .detail-panel.shifted { left: 8px; }
+  .detail-open .reset-btn {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .copy-coords-btn {
+    position: relative;
+    min-height: 30px;
+    min-width: 48px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+  .copy-coords-btn::after {
+    content: '';
+    position: absolute;
+    inset: -7px -4px;
+  }
+  .detail-close {
+    width: 44px;
+    height: 44px;
+    top: 4px;
+    right: 4px;
+  }
+  .detail-action { min-height: 40px; }
   .broadcast-panel,
   .broadcast-panel.shifted {
     left: 8px;
@@ -3686,54 +4730,35 @@ onBeforeUnmount(() => {
     min-height: 116px;
     max-height: calc(100dvh - 24px);
     overflow: hidden;
-    padding: 10px 42px 10px 10px;
+    padding: 10px 48px 10px 10px;
   }
-  .broadcast-main {
-    gap: 9px;
-  }
+  .broadcast-close { width: 40px; height: 40px; }
+  .broadcast-main { gap: 9px; }
   .broadcast-mag-stack,
   .broadcast-intensity {
     min-width: 58px;
     padding: 7px 6px;
   }
-  .broadcast-mag-label {
-    font-size: 9px;
-  }
-  .broadcast-mag {
-    font-size: 30px;
-  }
-  .broadcast-intensity {
-    min-width: 52px;
-  }
+  .broadcast-mag-label { font-size: 9px; }
+  .broadcast-mag { font-size: 30px; }
+  .broadcast-intensity { min-width: 52px; }
   .broadcast-intensity-value {
     min-width: 34px;
     min-height: 34px;
     font-size: 22px;
   }
-  .broadcast-place {
-    font-size: 15px;
-  }
-  .broadcast-message {
-    font-size: 11px;
-  }
-  .broadcast-meta {
-    gap: 5px;
-    font-size: 10px;
-  }
+  .broadcast-place { font-size: 15px; }
+  .broadcast-message { font-size: 11px; }
+  .broadcast-meta { gap: 5px; font-size: 10px; }
   .shakemap-panel {
-    left: 10px;
-    right: 10px;
-    bottom: calc(46dvh + 20px);
+    left: 8px;
+    right: 8px;
+    bottom: calc(46dvh + 16px);
     width: auto;
     max-height: 36dvh;
   }
-  .detail-mag { font-size: 28px; }
-  .detail-close {
-    width: 34px;
-    height: 34px;
-  }
   .legend-panel {
-    top: 58px;
+    top: 56px;
     right: 8px;
     bottom: auto;
     left: auto;
@@ -3744,67 +4769,63 @@ onBeforeUnmount(() => {
     font-size: 10px;
   }
   .legend-panel.open {
-    right: 4px;
-    max-width: 75vw;
+    right: 8px;
+    max-width: calc(100vw - 16px);
     flex-direction: row;
-    gap: 8px;
-    padding: 6px 8px;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 8px 10px;
   }
   .legend-toggle {
-    width: 36px;
-    height: 36px;
-    border: 1px solid rgba(255,255,255,0.1);
-    border-radius: 7px;
-    background: rgba(15,18,31,0.9);
-    color: #d8deec;
+    min-width: 54px;
+    min-height: 44px;
+    padding: 0 10px;
+    gap: 5px;
+    border: 1px solid rgba(180,200,235,0.22);
+    border-radius: 8px;
+    background: rgba(13,17,30,0.94);
+    color: #e2eaf8;
+    font-size: 11px;
+    font-weight: 650;
+    cursor: pointer;
   }
-  .legend-title {
-    margin-bottom: 2px;
-    font-size: 10px;
+  .legend-panel.open .legend-toggle {
+    align-self: flex-end;
+    min-width: 44px;
+    padding: 0;
   }
-  .legend-dot {
-    width: 8px;
-    height: 8px;
-  }
-  .legend-label { font-size: 9px; }
+  .legend-title { margin-bottom: 2px; font-size: 10px; }
+  .legend-dot { width: 8px; height: 8px; }
+  .legend-label { font-size: 9.5px; }
   .reset-btn {
-    width: 38px;
-    height: 38px;
-    right: 10px;
-    bottom: 78px;
+    width: 44px;
+    height: 44px;
+    right: 8px;
+    bottom: 42px;
   }
   .leaflet-control-zoom { display: none !important; }
+  .leaflet-control-attribution {
+    max-width: calc(100vw - 16px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .leaflet-tooltip {
     font-size: 11px !important;
     padding: 3px 6px !important;
   }
-
-  /* Touch-target minimums (44px Apple HIG / 48dp Material guidance, relaxed
-     to 36px here to fit the compact drawer): the replay Reset link measured
-     26x11 px and its range input 16px tall — both unusable with a thumb.
-     Padding, not font-size, so the visual design is unchanged. */
   .mini-link {
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
     min-height: 36px;
     min-width: 44px;
-    line-height: 36px;
-    padding: 0 10px;
+    padding: 0 8px;
     font-size: 11px;
   }
-  .replay-slider {
-    height: 28px;
-    margin: -4px 0;
-  }
-  .hamburger {
-    min-width: 38px;
-  }
-
   /* Leaflet attribution links are 12px tall and legally required. Keep the
      visual identical but pad the hit area so a thumb can actually land on
      them (pseudo-element extends the clickable box without moving layout). */
-  .leaflet-control-attribution a {
-    position: relative;
-  }
+  .leaflet-control-attribution a { position: relative; }
   .leaflet-control-attribution a::after {
     content: '';
     position: absolute;
@@ -3839,31 +4860,22 @@ onBeforeUnmount(() => {
 }
 
 @media (min-width: 768px) and (max-width: 1024px) {
-  .sidebar { width: 280px; }
-  .alert-bar.shifted { left: 280px; }
-  .detail-panel.shifted { left: 300px; }
+  .sidebar { width: 284px; }
+  .alert-bar.shifted { left: 284px; }
+  .detail-panel.shifted { left: 298px; }
+  .replay-hud.shifted {
+    left: 294px;
+    width: min(460px, calc(100vw - 308px));
+  }
   .stat-badge.stat-time { display: none; }
   .stat-badge.stat-source {
-    max-width: 260px;
+    max-width: 240px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 }
-.source-toggle small { display: block; margin-top: 2px; font-size: 11px; }
+.source-toggle small { display: block; margin-top: 2px; font-size: 10.5px; }
 
-.stat-live.partial { color: #ffd28e; }
-.stat-live.partial .live-dot { background: #ffb54e; }
-.stat-label, .sidebar-header p, .stat-badge.stat-time { color: #acb9d1; }
-.stats-info { flex-wrap: nowrap; }
-.back-link {
-  margin-left: auto;
-  color: #aad5ff;
-  font-size: 13px;
-  text-decoration: none;
-  white-space: nowrap;
-  padding: 8px 0;
-}
-.back-link:hover { text-decoration: underline; }
 @media (max-width: 1320px) {
   .stat-badge.stat-source { display: none; }
 }
@@ -3873,19 +4885,14 @@ onBeforeUnmount(() => {
 @media (max-width: 840px) {
   .stat-badge.stat-window { display: none; }
 }
-@media (max-width: 767px) {
-  .stat-badge.stat-m5, .stat-badge.stat-m7 { display: none; }
-  .stats-info { flex: 1; }
-  .source-toggles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .source-toggle { min-height: 44px; padding: 4px 2px; font-size: 11px; }
-  .back-link { font-size: 12px; padding: 12px 0; }
-}
 @media (max-width: 420px) {
   .brand-mark { display: none; }
-  .stat-badge { padding-inline: 4px; }
-  .stats-title { font-size: 13px; }
+  .stat-badge { padding-inline: 5px; }
+  .stats-title { font-size: 13.5px; }
+  .source-toggles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .source-toggle { padding: 4px 8px; }
 }
-@media (max-width: 359px) {
-  .stat-badge.stat-count { display: none; }
+@media (max-width: 380px) {
+  .stat-count .stat-label { display: none; }
 }
 </style>
