@@ -1061,7 +1061,7 @@ let plateLayer = null
 async function loadTectonicPlates() {
   if (!map) return
   try {
-    const res = await fetchWithTimeout('/data/tectonic-plates.json', { timeoutMs: 30_000 })
+    const res = await fetchWithTimeout(`${import.meta.env.BASE_URL}data/tectonic-plates.json`, { timeoutMs: 30_000 })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const geo = await res.json()
     plateLayer = L.geoJSON(geo, {

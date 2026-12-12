@@ -8,7 +8,7 @@ The project is inspired by earthquake monitoring tools such as kanameishi, JQuak
 
 ## Live Demo
 
-[https://quakenow.duckdns.org:8445/](https://quakenow.duckdns.org:8445/)
+[https://chenneyzhuang.github.io/global-quake/](https://chenneyzhuang.github.io/global-quake/)
 
 ## Highlights
 
