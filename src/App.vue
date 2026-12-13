@@ -1184,8 +1184,15 @@ function computeReplayBounds(items) {
   return { start, end, span: Math.max(1, end - start) }
 }
 
+function lockReplayBounds(items) {
+  const bounds = computeReplayBounds(items)
+  return bounds.span > 0 ? bounds : null
+}
+
 const replayBounds = computed(() => {
-  if (replayEnabled.value && replayLockedBounds.value) return replayLockedBounds.value
+  if (replayEnabled.value && replayLockedBounds.value && replayLockedBounds.value.span > 0) {
+    return replayLockedBounds.value
+  }
   return computeReplayBounds(baseFilteredEvents.value)
 })
 const replayTime = computed(() => {
@@ -1193,7 +1200,7 @@ const replayTime = computed(() => {
   return replayBounds.value.start + replayBounds.value.span * (replayProgress.value / 100)
 })
 const replayTimeLabel = computed(() => {
-  if (!baseFilteredEvents.value.length) return 'No events'
+  if (!baseFilteredEvents.value.length || replayBounds.value.span <= 0) return 'No events'
   return formatEventTime(replayTime.value)
 })
 const filteredEvents = computed(() => {
@@ -1691,7 +1698,7 @@ function toggleTimeMode() {
 function toggleReplay() {
   replayEnabled.value = !replayEnabled.value
   if (replayEnabled.value) {
-    replayLockedBounds.value = computeReplayBounds(baseFilteredEvents.value)
+    replayLockedBounds.value = lockReplayBounds(baseFilteredEvents.value)
     replayProgress.value = 0
   } else {
     stopReplayPlayback()
@@ -1702,6 +1709,9 @@ function toggleReplay() {
 }
 
 function setReplayProgress(value) {
+  if (replayEnabled.value && !replayLockedBounds.value && baseFilteredEvents.value.length) {
+    replayLockedBounds.value = lockReplayBounds(baseFilteredEvents.value)
+  }
   replayProgress.value = Math.max(0, Math.min(100, Number(value) || 0))
   nextTick().then(renderMarkers)
 }
@@ -1726,6 +1736,9 @@ function toggleReplayPlayback() {
   if (replayPlaying.value) {
     stopReplayPlayback()
     return
+  }
+  if (!replayLockedBounds.value) {
+    replayLockedBounds.value = lockReplayBounds(baseFilteredEvents.value)
   }
   if (replayProgress.value >= 100) replayProgress.value = 0
   replayPlaying.value = true
@@ -1755,7 +1768,7 @@ function stopReplayPlayback() {
 
 function resetReplay() {
   stopReplayPlayback()
-  replayLockedBounds.value = computeReplayBounds(baseFilteredEvents.value)
+  replayLockedBounds.value = lockReplayBounds(baseFilteredEvents.value)
   replayProgress.value = 0
   nextTick().then(renderMarkers)
 }
