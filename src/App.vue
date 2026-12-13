@@ -37,7 +37,7 @@
           <span class="stat-label">Japan</span>{{ p2pConnected ? 'JMA live' : 'JMA connecting' }}
         </span>
         <span class="stat-badge stat-source"><span class="stat-label">Sources</span>{{ activeSourceText }}</span>
-        <span class="stat-badge stat-time" :title="lastUpdateTooltip"><span class="stat-label">{{ usingCachedFallback ? 'Cached' : 'Updated' }}</span>{{ lastUpdate }}</span>
+        <span class="stat-badge stat-time" :title="lastUpdateTooltip"><span class="stat-label">Last full</span>{{ lastUpdate }}</span>
       </div>
       <a class="back-link" href="https://ichenney.com/projects/global-quake/" aria-label="Back to Chenney’s project page">← Chenney</a>
     </header>
@@ -60,7 +60,7 @@
       <span class="offline-dot" aria-hidden="true"></span>
       <span>
         Data feeds unreachable — retrying automatically.
-        <template v-if="lastSuccessfulAt"> Showing cached snapshot from {{ lastUpdate }}.</template>
+        <template v-if="lastSuccessfulAt"> Last full refresh at {{ lastUpdate }}.</template>
       </span>
     </div>
 
@@ -631,7 +631,7 @@
             {{ visibleSelectedEvent.intensityLabel }}
           </span>
         </div>
-        <div v-if="visibleSelectedEvent.felt" class="detail-item">
+        <div v-if="visibleSelectedEvent.felt != null" class="detail-item">
           <span class="detail-label">Felt reports</span>
           <span class="detail-value">{{ visibleSelectedEvent.felt }}</span>
         </div>
@@ -892,6 +892,7 @@ import {
   formatMag,
   jmaScaleToIntensity,
   normalizeEvent,
+  normalizeJmaReport,
   P2P_QUAKE_MSG,
   P2PQUAKE_WS,
   timeAgo,
@@ -974,8 +975,10 @@ const searchQuery = ref('')
 const sortBy = ref('time')
 const selectedEvent = ref(null)
 const copiedCoordsId = ref(null)
-const lastUpdate = ref('-')
 const lastSuccessfulAt = ref(0)
+const lastAttemptAt = ref(0)
+const lastPartialAt = ref(0)
+const lastUpdate = computed(() => lastSuccessfulAt.value ? new Date(lastSuccessfulAt.value).toLocaleTimeString() : '—')
 const usingCachedFallback = ref(false)
 const requestFailed = ref(false)
 const loadingData = ref(false)
@@ -1036,6 +1039,7 @@ let selectionLayer = null
 let effectLayer = null
 let epicenterEffectMarker = null
 let strongMotionTimer = null
+let strongMotionController = null
 let strongMotionLastUrl = ''
 let strongMotionPreferredDelayMs = 30_000
 let pWaveCircle = null
@@ -1132,12 +1136,6 @@ for (const key of Object.keys(persistedRefs)) {
   watch(persistedRefs[key], saveSettings)
 }
 
-// Recompute the P/S wave arrival estimate whenever the selected event changes
-// or the user's own location changes.
-watch([selectedEvent, userLocation], ([eq]) => {
-  waveStatus.value = locateEnabled.value ? computeWaveStatus(eq, userLocation.value) : null
-}, { immediate: false })
-
 // Cache must outlive the poll interval, otherwise every poll misses the cache
 // and re-downloads the full feed (all_week is ~1.5 MB) every single minute.
 // Kept slightly above CATALOG_POLL_MS so a normal poll cycle hits the cache.
@@ -1233,9 +1231,16 @@ const strongestEvent = computed(() => events.value.reduce((best, event) => {
 const visibleSelectedEvent = computed(() => {
   const eq = selectedEvent.value
   if (!eq) return null
-  if (!replayEnabled.value) return eq
+  if (!replayEnabled.value && !hasActiveFilters.value) return eq
   return filteredEvents.value.some(item => isSelectedEvent(item)) ? eq : null
 })
+watch([visibleSelectedEvent, userLocation], ([eq]) => {
+  waveStatus.value = locateEnabled.value ? computeWaveStatus(eq, userLocation.value) : null
+})
+watch(() => visibleSelectedEvent.value?.id, () => {
+  if (shakeMap.value.open) closeShakeMap()
+})
+
 const selectedDistanceKm = computed(() => {
   if (!userLocation.value || !visibleSelectedEvent.value) return null
   const km = greatCircleKm(userLocation.value.lat, userLocation.value.lng, visibleSelectedEvent.value.lat, visibleSelectedEvent.value.lng)
@@ -1264,11 +1269,12 @@ const feedStatus = computed(() => {
   return activeSources.value.length < selectedSources.value.length ? 'Partial' : 'Live'
 })
 const lastUpdateTooltip = computed(() => {
-  if (!lastSuccessfulAt.value) return 'Waiting for first successful catalog refresh'
-  const stamp = new Date(lastSuccessfulAt.value).toLocaleString()
-  return usingCachedFallback.value
-    ? `Showing fallback data; last clean refresh at ${stamp}`
-    : `Last catalog refresh at ${stamp}`
+  const stamp = time => time ? new Date(time).toLocaleString() : '—'
+  return [
+    `Last full catalog refresh: ${stamp(lastSuccessfulAt.value)}`,
+    `Last partial refresh: ${stamp(lastPartialAt.value)}`,
+    `Last attempt: ${stamp(lastAttemptAt.value)}`,
+  ].join('\n')
 })
 const sourceStatusLabel = computed(() => {
   const unavailable = selectedSources.value.filter(key => !activeSources.value.includes(key))
@@ -1563,6 +1569,7 @@ async function loadTectonicPlates() {
     const res = await fetchWithTimeout(`${import.meta.env.BASE_URL}data/tectonic-plates.json`, { timeoutMs: 30_000 })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const geo = await res.json()
+    if (!map) return
     plateLayer = L.geoJSON(geo, {
       style: {
         color: '#e0703a',
@@ -1595,23 +1602,28 @@ function toggleStrongMotionLayer() {
 }
 
 function startStrongMotionMonitor() {
-  if (!map || strongMotionTimer) return
-  updateStrongMotionImage()
-  strongMotionTimer = setInterval(updateStrongMotionImage, STRONG_MOTION_POLL_MS)
+  if (!map || strongMotionController) return
+  strongMotionController = new AbortController()
+  const { signal } = strongMotionController
+  const poll = async () => {
+    await updateStrongMotionImage(signal)
+    if (!signal.aborted) strongMotionTimer = setTimeout(poll, STRONG_MOTION_POLL_MS)
+  }
+  poll()
 }
 
 function stopStrongMotionMonitor() {
-  if (strongMotionTimer) {
-    clearInterval(strongMotionTimer)
-    strongMotionTimer = null
-  }
+  strongMotionController?.abort()
+  strongMotionController = null
+  clearTimeout(strongMotionTimer)
+  strongMotionTimer = null
   strongMotionImageUrl.value = ''
   strongMotionLastUrl = ''
   strongMotionStatus.value = 'idle'
   strongMotionTimestamp.value = ''
 }
 
-async function updateStrongMotionImage() {
+async function updateStrongMotionImage(signal) {
   if (!map || !showStrongMotionLayer.value) return
   strongMotionStatus.value = strongMotionImageUrl.value ? 'live' : 'loading'
   const delays = uniqueDelays([
@@ -1631,8 +1643,9 @@ async function updateStrongMotionImage() {
       strongMotionStatus.value = 'live'
       return
     }
-    const ok = await preloadImage(url, KMONI_IMAGE_TIMEOUT_MS)
-    if (!ok || !showStrongMotionLayer.value) continue
+    const ok = await preloadImage(url, KMONI_IMAGE_TIMEOUT_MS, signal)
+    if (signal.aborted) return
+    if (!ok) continue
     strongMotionPreferredDelayMs = delay
     setStrongMotionImage(url, timestamp)
     return
@@ -1674,7 +1687,7 @@ function formatKmoniDisplayTime(timestamp) {
   return `${timestamp.slice(8, 10)}:${timestamp.slice(10, 12)}:${timestamp.slice(12, 14)} JST`
 }
 
-function preloadImage(url, timeoutMs) {
+function preloadImage(url, timeoutMs, signal) {
   return new Promise((resolve) => {
     const image = new Image()
     let settled = false
@@ -1682,9 +1695,14 @@ function preloadImage(url, timeoutMs) {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      signal.removeEventListener('abort', cancel)
+      image.onload = image.onerror = null
+      if (!value) image.removeAttribute('src')
       resolve(value)
     }
-    const timer = setTimeout(() => finish(false), timeoutMs)
+    const cancel = () => finish(false)
+    const timer = setTimeout(cancel, timeoutMs)
+    signal.addEventListener('abort', cancel)
     image.onload = () => finish(true)
     image.onerror = () => finish(false)
     image.src = url
@@ -1695,10 +1713,24 @@ function toggleTimeMode() {
   timeMode.value = timeMode.value === 'local' ? 'utc' : 'local'
 }
 
+function rebaseReplay() {
+  if (!replayEnabled.value) return
+  replayLockedBounds.value = lockReplayBounds(baseFilteredEvents.value)
+  if (!replayLockedBounds.value) stopReplayPlayback()
+}
+
+// User changes reframe the timeline. Background refreshes only fill an empty lock.
+watch([searchQuery, depthFilter, sourceMatchFilter, magFilter], rebaseReplay)
+watch(baseFilteredEvents, items => {
+  if (!items.length) stopReplayPlayback()
+  else if (!replayLockedBounds.value) rebaseReplay()
+})
+
 function toggleReplay() {
   replayEnabled.value = !replayEnabled.value
   if (replayEnabled.value) {
-    replayLockedBounds.value = lockReplayBounds(baseFilteredEvents.value)
+    clearLiveFocus()
+    rebaseReplay()
     replayProgress.value = 0
   } else {
     stopReplayPlayback()
@@ -1716,24 +1748,25 @@ function setReplayProgress(value) {
   nextTick().then(renderMarkers)
 }
 
+let replayTickAt = 0
+function advanceReplay() {
+  const now = performance.now()
+  const elapsed = now - replayTickAt
+  replayTickAt = now
+  // One full pass takes 30 seconds at 1×, independent of timer throttling.
+  setReplayProgress(replayProgress.value + elapsed * replaySpeed.value / 300)
+  if (replayProgress.value >= 100) stopReplayPlayback()
+}
+
 function startReplayInterval() {
-  if (replayTimer) clearInterval(replayTimer)
-  const tickMs = Math.max(55, Math.round(150 / replaySpeed.value))
-  replayTimer = setInterval(() => {
-    const next = replayProgress.value + 0.5
-    if (next >= 100) {
-      replayProgress.value = 100
-      stopReplayPlayback()
-    } else {
-      replayProgress.value = next
-    }
-    nextTick().then(renderMarkers)
-  }, tickMs)
+  replayTickAt = performance.now()
+  replayTimer = setInterval(advanceReplay, 50)
 }
 
 function toggleReplayPlayback() {
   if (!replayEnabled.value || !baseFilteredEvents.value.length) return
   if (replayPlaying.value) {
+    advanceReplay()
     stopReplayPlayback()
     return
   }
@@ -1746,9 +1779,9 @@ function toggleReplayPlayback() {
 }
 
 function cycleReplaySpeed() {
+  if (replayPlaying.value) advanceReplay()
   const idx = REPLAY_SPEEDS.indexOf(replaySpeed.value)
   replaySpeed.value = REPLAY_SPEEDS[(idx + 1) % REPLAY_SPEEDS.length]
-  if (replayPlaying.value) startReplayInterval()
 }
 
 function stepReplay(direction) {
@@ -1920,6 +1953,7 @@ function toGeoJson(items) {
         source: eq.source || null,
         mmi: eq.mmi ?? null,
         felt: eq.felt ?? null,
+        cdi: eq.cdi ?? null,
         tsunami: eq.tsunami || 0,
         url: eq.url || null,
       },
@@ -1928,7 +1962,7 @@ function toGeoJson(items) {
 }
 
 function toCsv(items) {
-  const headers = ['id', 'time_utc', 'magnitude', 'depth_km', 'latitude', 'longitude', 'place', 'source', 'mmi', 'felt', 'tsunami', 'url']
+  const headers = ['id', 'time_utc', 'magnitude', 'depth_km', 'latitude', 'longitude', 'place', 'source', 'mmi', 'felt', 'tsunami', 'url', 'cdi']
   const rows = items.map(eq => [
     eq.id,
     new Date(eq.time).toISOString(),
@@ -1942,6 +1976,7 @@ function toCsv(items) {
     eq.felt ?? '',
     eq.tsunami || 0,
     eq.url || '',
+    eq.cdi ?? '',
   ])
   return [headers, ...rows].map(row => row.map(csvEscape).join(',')).join('\n')
 }
@@ -1965,7 +2000,9 @@ function downloadText(filename, content, type) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+let shakeRequestId = 0
 async function loadShakeMap(eq) {
+  const requestId = ++shakeRequestId
   shakeMap.value = {
     open: true,
     loading: true,
@@ -1988,6 +2025,7 @@ async function loadShakeMap(eq) {
     const response = await fetchWithTimeout(eq.detail, { timeoutMs: 12_000 })
     if (!response.ok) throw new Error(`USGS detail ${response.status}`)
     const detail = await response.json()
+    if (requestId !== shakeRequestId) return
     const product = detail.properties?.products?.shakemap?.[0]
     const contents = product?.contents || {}
     const entries = Object.entries(contents)
@@ -2017,6 +2055,7 @@ async function loadShakeMap(eq) {
       error: '',
     }
   } catch (err) {
+    if (requestId !== shakeRequestId) return
     shakeMap.value = {
       ...shakeMap.value,
       loading: false,
@@ -2026,6 +2065,7 @@ async function loadShakeMap(eq) {
 }
 
 function closeShakeMap() {
+  shakeRequestId++
   shakeMap.value.open = false
 }
 
@@ -2207,7 +2247,6 @@ function handleEewBulletin(msg) {
   eewHistory.value = [eew.value, ...eewHistory.value].slice(0, 12)
 
   sourceHealth.value.jma = 'live'
-  lastUpdate.value = new Date().toLocaleTimeString()
 
   // Only push an audible/visual alert for shake worth seeing.
   if (!msg.cancelled && maxMmi >= 3) {
@@ -2392,14 +2431,12 @@ async function loadData() {
     catalogEventsRaw = catalogEvents
     rebuildMergedEvents(feed)
 
-    if (!allFailed && catalogs.length) {
-      lastSuccessfulAt.value = time
-      lastUpdate.value = new Date(time).toLocaleTimeString()
-    } else if (lastSuccessfulAt.value) {
-      lastUpdate.value = new Date(lastSuccessfulAt.value).toLocaleTimeString()
-    } else if (!events.value.length) {
-      lastUpdate.value = '—'
+    if (catalogs.length && !allFailed) {
+      const complete = !usedFallback && catalogs.every(key => ['ok', 'empty'].includes(health[key]))
+      if (complete) lastSuccessfulAt.value = Math.max(lastSuccessfulAt.value, time)
+      else lastPartialAt.value = time
     }
+    if (suppressNextFreshAlerts) rebaseReplay()
 
     if (fresh.length > 0 && initialLoadDone && !suppressNextFreshAlerts) pushNewAlerts(fresh)
     suppressNextFreshAlerts = false
@@ -2424,6 +2461,8 @@ async function fetchCatalogEvents(feed, sourceKeys = selectedSources.value) {
   if (cached && Date.now() - cached.time < FEED_CACHE_MS) {
     return { ...cached, usedFallback: false, events: cached.events.filter(eq => matchesWindow(eq, feed)) }
   }
+
+  if (sourceKeys.some(key => key !== 'jma')) lastAttemptAt.value = Date.now()
 
   // Track each source individually so a source that fails (or returns an
   // empty table) is visible in the UI instead of silently reporting zero
@@ -2553,19 +2592,20 @@ function connectP2PQuake() {
         }
         if (msg.code !== P2P_QUAKE_MSG.EARTHQUAKE || !msg.earthquake) return
         const eq = msg.earthquake
-        const hypocenter = eq.hypocenter || {}
+        const report = normalizeJmaReport(msg)
+        if (!report || !matchesWindow(report, currentFeed.value)) return
         const id = `p2p-${msg.id || eq.id || eq.time || Date.now()}`
         if (knownIds.has(id)) return
         rememberId(id, knownIds)
         const scale = eq.maxScale ?? null
         const event = {
           id,
-          lat: hypocenter.latitude,
-          lng: hypocenter.longitude,
-          depth: hypocenter.depth != null && hypocenter.depth >= 0 ? hypocenter.depth : null,
-          mag: hypocenter.magnitude ?? eq.magnitude,
-          place: hypocenter.name || 'Japan region',
-          time: eq.time ? new Date(eq.time).getTime() : Date.now(),
+          lat: report.lat,
+          lng: report.lng,
+          depth: report.depth,
+          mag: report.mag,
+          place: report.place || 'Japan region',
+          time: report.time,
           source: 'JMA',
           mmi: convertJmaScale(scale),
           // JMA intensity grade (弱/やや強い/…) — 551 carries only one
@@ -2577,12 +2617,9 @@ function connectP2PQuake() {
             ? eq.domesticTsunami : 0,
           foreignTsunami: eq.foreignTsunami || null,
         }
-        if (event.lat == null || event.lng == null || !matchesWindow(event, currentFeed.value)) return
         jmaLiveEvents = [event, ...jmaLiveEvents].slice(0, 200)
         rebuildMergedEvents(currentFeed.value)
         pushNewAlerts([event])
-        lastSuccessfulAt.value = Date.now()
-        lastUpdate.value = new Date(lastSuccessfulAt.value).toLocaleTimeString()
         nextTick().then(renderMarkers)
       } catch {
         // Ignore malformed real-time messages.
@@ -2608,7 +2645,6 @@ function connectP2PQuake() {
 function switchFeed(feed) {
   currentFeed.value = feed
   lastFetchTime = 0
-  replayLockedBounds.value = null
   suppressNextFreshAlerts = true
   newAlerts.value = []
   newIds.value = new Set()
@@ -2622,6 +2658,7 @@ function toggleSource(source) {
       ? selectedSources.value.filter(item => item !== source)
       : [...selectedSources.value, source]
     rebuildMergedEvents(currentFeed.value)
+    rebaseReplay()
     nextTick().then(renderMarkers)
     return
   }
@@ -2630,7 +2667,6 @@ function toggleSource(source) {
     ? selectedSources.value.filter(item => item !== source)
     : [...selectedSources.value, source]
   lastFetchTime = 0
-  replayLockedBounds.value = null
   suppressNextFreshAlerts = true
   newAlerts.value = []
   newIds.value = new Set()
@@ -2697,7 +2733,6 @@ function triggerDemoMajorAlert() {
   }
   rememberId(event.id, knownIds)
   events.value = [event, ...events.value.filter(eq => eq.id !== event.id)]
-  lastUpdate.value = new Date().toLocaleTimeString()
   pushNewAlerts([event])
   nextTick().then(renderMarkers)
 }
@@ -2719,20 +2754,24 @@ onMounted(() => {
       triggerMajorAlert: triggerDemoMajorAlert,
     }
     if (new URLSearchParams(window.location.search).has('demoAlert')) {
-      setTimeout(triggerDemoMajorAlert, 1200)
+      alertTimers.push(setTimeout(triggerDemoMajorAlert, 1200))
     }
   }
 })
 
 onBeforeUnmount(() => {
+  loadRequestId++
+  closeShakeMap()
   if (pollTimer) clearInterval(pollTimer)
   stopReplayPlayback()
+  clearTimeout(settingsSaveTimer)
   if (copiedCoordsTimer) clearTimeout(copiedCoordsTimer)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   document.removeEventListener('keydown', handleGlobalKeydown)
   if (resizeObserver) resizeObserver.disconnect()
   if (p2pReconnectTimer) clearTimeout(p2pReconnectTimer)
   if (p2pSocket) {
+    p2pSocket.onmessage = null
     p2pSocket.onclose = null
     p2pSocket.close()
   }
@@ -2741,6 +2780,8 @@ onBeforeUnmount(() => {
   if (audioContext) audioContext.close()
   if (liveFocusTimer) clearTimeout(liveFocusTimer)
   clearEpicenterEffect()
+  map?.remove()
+  map = null
   alertTimers.forEach(clearTimeout)
   window.removeEventListener('resize', checkMobile)
   if (isLocalPreviewHost()) delete window.__GLOBAL_QUAKE_TEST__

@@ -265,8 +265,8 @@ function mergeEventMetadata(target, incoming) {
   }
 
   for (const field of ['felt', 'cdi']) {
-    const incVal = Number(incoming[field])
-    const tgtVal = Number(target[field])
+    const incVal = incoming[field]
+    const tgtVal = target[field]
     if (Number.isFinite(incVal)) {
       target[field] = Number.isFinite(tgtVal) ? Math.max(tgtVal, incVal) : incVal
     }

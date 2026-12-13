@@ -2,7 +2,8 @@
  * Unit tests for src/utils/api.js parsing, normalization, and retry resilience.
  */
 import assert from 'node:assert/strict'
-import { normalizeEvent, parseGfzText, withRetry } from '../src/utils/api.js'
+import { dedupeEvents } from '../src/utils/geo.js'
+import { formatMag, normalizeJmaReport, normalizeEvent, parseGfzText, withRetry } from '../src/utils/api.js'
 
 let passed = 0
 let failed = 0
@@ -75,6 +76,36 @@ await test('retries transient errors up to configured attempts', async () => {
   }, { attempts: 2, baseDelayMs: 1 })
   assert.equal(result, 'ok')
   assert.equal(calls, 2)
+})
+
+await test('551 validates coordinates, time and magnitude before admission', () => {
+  const report = overrides => normalizeJmaReport({ code: 551, earthquake: {
+    time: '2026-12-13T01:00:00Z',
+    hypocenter: { latitude: '35', longitude: '140', magnitude: '3.4', depth: '-1', ...overrides },
+  } })
+  for (const bad of [{ latitude: -200 }, { longitude: '-200' }, { latitude: ' ' },
+    { magnitude: '-1' }, { magnitude: false }, { magnitude: null }]) assert.equal(report(bad), null)
+  assert.equal(report({}).mag, 3.4)
+  assert.equal(report({}).lat, 35)
+  assert.equal(report({}).depth, null)
+  assert.equal(report({ magnitude: 0 }).mag, 0)
+  assert.equal(normalizeJmaReport({ time: 'bad', lat: 1, lng: 2, magnitude: 3 }), null)
+})
+
+await test('string magnitudes format safely and invalid values stay unknown', () => {
+  assert.equal(formatMag('4.58'), '4.6')
+  for (const bad of [' ', null, 'Infinity', -1, 'abc']) assert.equal(formatMag(bad), '—')
+})
+
+await test('cross-source merge distinguishes unknown observations from measured zero', () => {
+  const event = { lat: 35, lng: 140, mag: 4, time: 1760000000000, felt: null, cdi: null }
+  for (const value of [null, 0, 3]) {
+    const result = dedupeEvents([{ ...event, id: 'a', source: 'USGS' },
+      { ...event, id: 'b', source: 'EMSC', felt: value, cdi: value }])
+    assert.equal(result.length, 1)
+    assert.equal(result[0].felt, value)
+    assert.equal(result[0].cdi, value)
+  }
 })
 
 console.log(`\n${'─'.repeat(50)}`)

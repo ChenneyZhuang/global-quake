@@ -91,7 +91,7 @@ export function gfzTextUrl(opts = {}) {
 }
 
 function finiteNumberOrNull(value) {
-  if (value === null || value === undefined || value === '') return null
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null
   const num = Number(value)
   return Number.isFinite(num) ? num : null
 }
@@ -576,6 +576,15 @@ export function timeAgo(timestamp) {
  * @returns {string}
  */
 export function formatMag(mag) {
-  if (mag == null || Number.isNaN(Number(mag)) || mag < 0) return '—'
-  return mag.toFixed(1)
+  const value = finiteNumberOrNull(mag)
+  return value == null || value < 0 ? '—' : value.toFixed(1)
+}
+
+// Reject 551 sentinel values before recording the message ID.
+export function normalizeJmaReport(message) {
+  const event = normalizeEvent(message, 'p2pquake')
+  if (event.lat == null || Math.abs(event.lat) > 90 ||
+      event.lng == null || Math.abs(event.lng) > 180 ||
+      event.mag == null || event.mag < 0 || !Number.isFinite(event.time)) return null
+  return event
 }
